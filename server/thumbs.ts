@@ -12,9 +12,15 @@ import { renderStamp, stampCurrent, type RenderStamp } from './styleVersion.ts'
  * cache — so a dashboard never shows blank tiles waiting on Chromium: a
  * possibly-stale thumbnail is served instantly and refreshed in the
  * background. The key is deliberately unversioned; freshness lives in the
- * in-memory `written` map (frameId → the render version the stored thumb
- * was rendered from). After a restart freshness is simply unknown, which
- * degrades to one background re-render per previewed frame — never to a
+ * `written` map (frameId → what the stored thumb was rendered from: the
+ * frame's version and what its canvas supplied, styleVersion.ts), and beside
+ * each thumbnail in `thumb/<frameId>.ver`, read back once per frame after a
+ * restart. Without that sidecar a restart forgot every version, and the
+ * first visit to a big canvas re-rendered each frame it showed (the editor's
+ * culled frames show these previews, hundreds a page). What a canvas supplies
+ * is counted in memory only, so a thumb of a frame that uses tokens or
+ * components is of unknown age after a restart, as is one stored before the
+ * sidecar existed: served at once and re-rendered in the background, never a
  * blank tile.
  */
 
@@ -31,6 +37,36 @@ const MIN_REVALIDATE_MS = 30_000
 const dead = new Set<string>()
 
 const keyFor = (frameId: string) => `thumb/${frameId}.jpg`
+const versionKeyFor = (frameId: string) => `thumb/${frameId}.ver`
+
+/* The sidecar: the stamp as JSON. Versions of what a canvas supplies are
+   counters of this process, so they are not kept: a stamp read back is current
+   only when its render used none of them (dependencies: []). A bare number is
+   the frame version a thumb was stored under before stamps; its age is unknown. */
+const sidecar = ({ updatedAt, rendered, dependencies }: RenderStamp) =>
+  Buffer.from(JSON.stringify({ updatedAt, rendered, dependencies }))
+function readSidecar(text: string | undefined): RenderStamp | undefined {
+  try {
+    const read = JSON.parse(text ?? '') as Partial<RenderStamp> | null
+    if (!read || typeof read !== 'object' || typeof read.updatedAt !== 'number') return undefined
+    const dependencies = Array.isArray(read.dependencies)
+      ? read.dependencies.filter((d) => typeof d === 'string')
+      : undefined
+    return {
+      updatedAt: read.updatedAt,
+      ...(typeof read.rendered === 'number' ? { rendered: read.rendered } : {}),
+      /* none: as the render's own; some: unknown versions, so never current */
+      ...(dependencies && dependencies.length === 0
+        ? { dependencies, versions: '' }
+        : { dependencies: dependencies ?? ['unknown'] }),
+    }
+  } catch {
+    return undefined
+  }
+}
+
+/** a stamp whose currency can be judged: one this process took, or one read back that used nothing a canvas supplies */
+const judged = (stamp: RenderStamp | undefined) => stamp?.versions !== undefined
 
 /* Global bound on concurrent preview renders. Per-frame dedupe caps repeat
    requests but not breadth: a post-restart dashboard of 50 stale canvases
@@ -86,6 +122,7 @@ export function create(frame: Frame, stamp = renderStamp(frame)): Promise<Buffer
         /* purge may have run during the put — its delete can land before
            our write finishes, so re-check and clean up our own orphan */
         if (dead.has(frame.id)) await storage.deleteObject(keyFor(frame.id))
+        else await storage.putObject(versionKeyFor(frame.id), sidecar(stamp), 'text/plain')
       }
     } catch (e) {
       console.error(`thumb persist failed for ${frame.id}:`, e)
@@ -102,7 +139,7 @@ export function create(frame: Frame, stamp = renderStamp(frame)): Promise<Buffer
  *  off (throttled, deduped, errors logged and swallowed) and the stored
  *  bytes are returned anyway: stale beats blank. Returns null when nothing
  *  is stored yet. */
-export async function getStored(frame: Frame): Promise<Buffer | null> {
+export async function getStored(frame: Frame): Promise<{ buf: Buffer; fresh: boolean; known: boolean } | null> {
   let buf: Buffer | null
   try {
     buf = await storage.getObject(keyFor(frame.id))
@@ -116,11 +153,24 @@ export async function getStored(frame: Frame): Promise<Buffer | null> {
     written.delete(frame.id)
     return null
   }
-  const fresh = stampCurrent(frame, written.get(frame.id))
+  const stamp = await recall(frame)
+  const fresh = stampCurrent(frame, stamp)
   const throttled = Date.now() - (lastAttempt.get(frame.id) ?? 0) < MIN_REVALIDATE_MS
   if (!fresh && !throttled && !pending.has(frame.id))
     create(frame).catch((e) => console.error(`thumb revalidate failed for ${frame.id}:`, e))
-  return buf
+  /* `known`: what it was rendered from is on record and can be judged (a
+     thumbnail of unknown age is not known to be old) */
+  return { buf, fresh, known: judged(stamp) }
+}
+
+/** What the stored thumb was rendered from. After a restart that is on
+ *  storage, not in memory: read once. */
+async function recall(frame: Frame): Promise<RenderStamp | undefined> {
+  if (!written.has(frame.id)) {
+    const stored = readSidecar((await storage.getObject(versionKeyFor(frame.id)).catch(() => null))?.toString())
+    if (stored && !written.has(frame.id)) written.set(frame.id, stored)
+  }
+  return written.get(frame.id)
 }
 
 /** What the stored thumb of this frame was rendered from, when that is known and still current. */
@@ -136,4 +186,5 @@ export function purge(frameId: string): void {
   written.delete(frameId)
   lastAttempt.delete(frameId)
   storage.deleteObject(keyFor(frameId)).catch(() => {})
+  storage.deleteObject(versionKeyFor(frameId)).catch(() => {})
 }
