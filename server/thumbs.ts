@@ -1,4 +1,10 @@
-import { PREVIEW_MAX_HEIGHT, type Frame } from '../shared/types.ts'
+import {
+  PREVIEW_MAX_HEIGHT,
+  PREVIEW_SCALES,
+  previewRenderScale,
+  type Frame,
+  type PreviewScale,
+} from '../shared/types.ts'
 import * as storage from './storage.ts'
 import { store } from './store.ts'
 import { stampRender } from './frameCompose.ts'
@@ -22,7 +28,18 @@ import { renderStamp, stampCurrent, type RenderStamp } from './styleVersion.ts'
  * components is of unknown age after a restart, as is one stored before the
  * sidecar existed: served at once and re-rendered in the background, never a
  * blank tile.
+ *
+ * Beside the card thumbnail a frame has one stored picture per level of the
+ * editor's preview pyramid (PREVIEW_SCALES in shared/types.ts): the whole
+ * frame at that scale, as WebP, for the canvas to show in place of the live
+ * document. Each is rendered when first asked for and kept the same way,
+ * with its own stamp; every function here takes the level, and none means
+ * the card thumbnail.
  */
+
+/** What all the bookkeeping below is keyed by: a frame's card thumbnail, or
+ *  one level of its preview pyramid. */
+const slot = (frameId: string, level?: PreviewScale) => (level === undefined ? frameId : `${frameId}@${level}`)
 
 /** what the stored thumb was rendered from: the frame's version and what its canvas
  *  supplied to it (styleVersion.ts); absent = unknown */
@@ -36,8 +53,13 @@ const MIN_REVALIDATE_MS = 30_000
 /** frames purged mid-render — a pending create must not re-persist them */
 const dead = new Set<string>()
 
-const keyFor = (frameId: string) => `thumb/${frameId}.jpg`
-const versionKeyFor = (frameId: string) => `thumb/${frameId}.ver`
+/* storage keys are `<name>.<ext>` with no further dots (storage.ts), so a
+   level goes into the extension: thumb/<id>.p25 is the 0.25 picture */
+const keyFor = (frameId: string, level?: PreviewScale) =>
+  level === undefined ? `thumb/${frameId}.jpg` : `thumb/${frameId}.p${level * 100}`
+const versionKeyFor = (frameId: string, level?: PreviewScale) =>
+  level === undefined ? `thumb/${frameId}.ver` : `thumb/${frameId}.p${level * 100}ver`
+const mimeFor = (level?: PreviewScale) => (level === undefined ? 'image/jpeg' : 'image/webp')
 
 /* The sidecar: the stamp as JSON. Versions of what a canvas supplies are
    counters of this process, so they are not kept: a stamp read back is current
@@ -82,8 +104,9 @@ let screenshot: Promise<typeof import('./screenshot.ts')> | undefined
 const loadScreenshot = () => (screenshot ??= import('./screenshot.ts'))
 
 /** The preview render: card-sized, clipped, cheap — matches what /i/?preview
- *  serves, because this IS what /i/?preview serves. */
-async function render(frame: Frame, stamp: RenderStamp): Promise<Buffer> {
+ *  serves, because this IS what /i/?preview serves. A level of the pyramid
+ *  is the whole frame at that scale instead. */
+async function render(frame: Frame, stamp: RenderStamp, level?: PreviewScale): Promise<Buffer> {
   if (active >= MAX_CONCURRENT_RENDERS) await new Promise<void>((r) => waiting.push(r))
   active++
   try {
@@ -91,6 +114,12 @@ async function render(frame: Frame, stamp: RenderStamp): Promise<Buffer> {
     /* the html is read when the render starts, not when it was queued */
     const source = await store.renderSource(frame)
     stampRender(stamp, source)
+    /* A level of the pyramid is the whole frame, unclipped, at that scale.
+       WebP at 90 because the picture stands in for the live document right
+       beside live ones: JPEG at 70 rings around every glyph and hairline,
+       and WebP at 90 is clean at half the bytes of JPEG at 90 or PNG. */
+    if (level !== undefined)
+      return await renderFrame(source, previewRenderScale(frame, level), { type: 'webp', quality: 90 })
     return await renderFrame(source, Math.min(1, 640 / frame.width), {
       type: 'jpeg',
       quality: 70,
@@ -104,33 +133,34 @@ async function render(frame: Frame, stamp: RenderStamp): Promise<Buffer> {
   }
 }
 
-/** Render now, persist, and return the bytes. Deduped per frame; rejects on
- *  render failure (the caller decides what a failed render means). */
-export function create(frame: Frame, stamp = renderStamp(frame)): Promise<Buffer> {
-  const inflight = pending.get(frame.id)
+/** Render now, persist, and return the bytes. Deduped per frame and level;
+ *  rejects on render failure (the caller decides what a failed render means). */
+export function create(frame: Frame, level?: PreviewScale, stamp = renderStamp(frame)): Promise<Buffer> {
+  const id = slot(frame.id, level)
+  const inflight = pending.get(id)
   if (inflight) return inflight
-  lastAttempt.set(frame.id, Date.now())
+  lastAttempt.set(id, Date.now())
   /* the frame's version is read before the render, what it is supplied as the render reads
      its HTML: a change landing while it runs leaves the thumb stale */
-  const p = render(frame, stamp).then(async (buf) => {
+  const p = render(frame, stamp, level).then(async (buf) => {
     /* persist is best-effort: a bucket hiccup must not fail the response
        that only needed the bytes */
     try {
       if (!dead.has(frame.id)) {
-        await storage.putObject(keyFor(frame.id), buf, 'image/jpeg')
-        written.set(frame.id, stamp)
+        await storage.putObject(keyFor(frame.id, level), buf, mimeFor(level))
+        written.set(id, stamp)
         /* purge may have run during the put — its delete can land before
            our write finishes, so re-check and clean up our own orphan */
-        if (dead.has(frame.id)) await storage.deleteObject(keyFor(frame.id))
-        else await storage.putObject(versionKeyFor(frame.id), sidecar(stamp), 'text/plain')
+        if (dead.has(frame.id)) await storage.deleteObject(keyFor(frame.id, level))
+        else await storage.putObject(versionKeyFor(frame.id, level), sidecar(stamp), 'text/plain')
       }
     } catch (e) {
-      console.error(`thumb persist failed for ${frame.id}:`, e)
+      console.error(`thumb persist failed for ${id}:`, e)
     }
     return buf
   })
-  pending.set(frame.id, p)
-  p.catch(() => {}).finally(() => pending.delete(frame.id))
+  pending.set(id, p)
+  p.catch(() => {}).finally(() => pending.delete(id))
   return p
 }
 
@@ -139,25 +169,29 @@ export function create(frame: Frame, stamp = renderStamp(frame)): Promise<Buffer
  *  off (throttled, deduped, errors logged and swallowed) and the stored
  *  bytes are returned anyway: stale beats blank. Returns null when nothing
  *  is stored yet. */
-export async function getStored(frame: Frame): Promise<{ buf: Buffer; fresh: boolean; known: boolean } | null> {
+export async function getStored(
+  frame: Frame,
+  level?: PreviewScale,
+): Promise<{ buf: Buffer; fresh: boolean; known: boolean } | null> {
+  const id = slot(frame.id, level)
   let buf: Buffer | null
   try {
-    buf = await storage.getObject(keyFor(frame.id))
+    buf = await storage.getObject(keyFor(frame.id, level))
   } catch (e) {
-    console.error(`thumb read failed for ${frame.id}:`, e)
+    console.error(`thumb read failed for ${id}:`, e)
     return null
   }
   if (!buf) {
     /* the map claimed fresh but the object is gone (manual purge, new
        bucket) — forget, so the caller falls through to a live render */
-    written.delete(frame.id)
+    written.delete(id)
     return null
   }
-  const stamp = await recall(frame)
+  const stamp = await recall(frame, level)
   const fresh = stampCurrent(frame, stamp)
-  const throttled = Date.now() - (lastAttempt.get(frame.id) ?? 0) < MIN_REVALIDATE_MS
-  if (!fresh && !throttled && !pending.has(frame.id))
-    create(frame).catch((e) => console.error(`thumb revalidate failed for ${frame.id}:`, e))
+  const throttled = Date.now() - (lastAttempt.get(id) ?? 0) < MIN_REVALIDATE_MS
+  if (!fresh && !throttled && !pending.has(id))
+    create(frame, level).catch((e) => console.error(`thumb revalidate failed for ${id}:`, e))
   /* `known`: what it was rendered from is on record and can be judged (a
      thumbnail of unknown age is not known to be old) */
   return { buf, fresh, known: judged(stamp) }
@@ -165,17 +199,18 @@ export async function getStored(frame: Frame): Promise<{ buf: Buffer; fresh: boo
 
 /** What the stored thumb was rendered from. After a restart that is on
  *  storage, not in memory: read once. */
-async function recall(frame: Frame): Promise<RenderStamp | undefined> {
-  if (!written.has(frame.id)) {
-    const stored = readSidecar((await storage.getObject(versionKeyFor(frame.id)).catch(() => null))?.toString())
-    if (stored && !written.has(frame.id)) written.set(frame.id, stored)
+async function recall(frame: Frame, level?: PreviewScale): Promise<RenderStamp | undefined> {
+  const id = slot(frame.id, level)
+  if (!written.has(id)) {
+    const stored = readSidecar((await storage.getObject(versionKeyFor(frame.id, level)).catch(() => null))?.toString())
+    if (stored && !written.has(id)) written.set(id, stored)
   }
-  return written.get(frame.id)
+  return written.get(id)
 }
 
 /** What the stored thumb of this frame was rendered from, when that is known and still current. */
-export function stampOf(frame: Frame): RenderStamp | undefined {
-  const stamp = written.get(frame.id)
+export function stampOf(frame: Frame, level?: PreviewScale): RenderStamp | undefined {
+  const stamp = written.get(slot(frame.id, level))
   return stampCurrent(frame, stamp) ? stamp : undefined
 }
 
@@ -183,8 +218,10 @@ export function stampOf(frame: Frame): RenderStamp | undefined {
  *  thumb folder holds only live frames. Best-effort fire-and-forget. */
 export function purge(frameId: string): void {
   dead.add(frameId)
-  written.delete(frameId)
-  lastAttempt.delete(frameId)
-  storage.deleteObject(keyFor(frameId)).catch(() => {})
-  storage.deleteObject(versionKeyFor(frameId)).catch(() => {})
+  for (const level of [undefined, ...PREVIEW_SCALES]) {
+    written.delete(slot(frameId, level))
+    lastAttempt.delete(slot(frameId, level))
+    storage.deleteObject(keyFor(frameId, level)).catch(() => {})
+    storage.deleteObject(versionKeyFor(frameId, level)).catch(() => {})
+  }
 }

@@ -147,7 +147,7 @@ import type { AgentScope } from '../shared/customAgents.ts'
 import type { CanvasSkills } from '../shared/skills.ts'
 import { skillsRouter } from './skillRoutes.ts'
 import { activeAgentTasks } from '../shared/agentActivity.ts'
-import { colorFor, type GithubImportRunner } from '../shared/types.ts'
+import { colorFor, isPreviewScale, type GithubImportRunner } from '../shared/types.ts'
 import { agentKeyOf } from '../shared/agentIdentity.ts'
 import { readConnections } from './agentDefaults.ts'
 import { localAgentRuns } from './localAgentRuns.ts'
@@ -841,7 +841,11 @@ function sendRenderFailure(res: express.Response, error: unknown, fallback = 're
 
 app.get('/i/:id.:ext', async (req, res) => {
   const { id, ext } = req.params as { id: string; ext: string }
-  if (ext !== 'png' && ext !== 'jpg') return res.status(404).end()
+  if (ext !== 'png' && ext !== 'jpg' && ext !== 'webp') return res.status(404).end()
+  /* a webp is one level of the editor's preview pyramid and nothing else:
+     /i/<id>.webp?preview&s=<scale> (previews.ts) */
+  const level = ext === 'webp' && req.query.preview !== undefined ? Number(req.query.s) : undefined
+  if (ext === 'webp' && !isPreviewScale(level)) return res.status(404).end()
   /* metadata only: a cached image needs no html, and a render reads the
      one frame's html when it starts (store.renderableFrame) */
   const frame = store.getFrame(id)
@@ -864,6 +868,7 @@ app.get('/i/:id.:ext', async (req, res) => {
       /* ?preview — the dashboard-card variant; see previews.ts */
       preview,
       layer: layer ? layerSelector(layer) : undefined,
+      ...(isPreviewScale(level) ? { level } : null),
       ...(typeof req.query.v === 'string' && /^\d+$/.test(req.query.v) ? { version: Number(req.query.v) } : null),
       ip: req.ip ?? 'unknown',
       /* the render limit targets anonymous hotlink abuse — a logged-in user
@@ -883,7 +888,7 @@ app.get('/i/:id.:ext', async (req, res) => {
   }
   const { buf } = result
 
-  res.set('Content-Type', ext === 'jpg' ? 'image/jpeg' : 'image/png')
+  res.set('Content-Type', ext === 'jpg' ? 'image/jpeg' : ext === 'webp' ? 'image/webp' : 'image/png')
   /* A URL that names the frame's current version (?v=<updatedAt>, as the
      editor's culled frames ask for it) can never show anything else: the
      browser keeps it for good and a page of hundreds of previews costs no
