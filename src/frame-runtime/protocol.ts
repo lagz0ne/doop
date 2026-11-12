@@ -158,6 +158,8 @@ interface FrameCommands {
 interface FrameEvents {
   /** the runtime runs; the editor answers with the private port */
   'doop:frame-ready': NoFields
+  /** the first document has painted, its stylesheets, images and fonts settled (shown.ts) */
+  'doop:shown': NoFields
   /** the document's look changed outside a render: what was measured is stale */
   'doop:frame-updated': NoFields
   /** the selected run inside an edited element changed */

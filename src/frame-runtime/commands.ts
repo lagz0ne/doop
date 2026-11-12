@@ -35,6 +35,7 @@ import { pathInfo, setMovingDrawing, setPathEditing } from './paths'
 import { protoHtmlChanged, type ProtoMessageType } from './proto'
 import type { EditorMessage, EditorMessageOf, FrameRequests, FrameRequestType, ReqId } from './protocol'
 import { exportSnapshot } from './serialize'
+import { announceShown } from './shown'
 import { setCanvasCursor, setOutlines } from './sheets'
 import {
   applyStyle,
@@ -299,6 +300,7 @@ const handlers: { [T in CommandType]: (d: EditorMessageOf<T>, ev: MessageEvent) 
     notifyFrameUpdated()
     protoHtmlChanged()
     if (d.reqId) answer('doop:html-result', d.reqId, {})
+    announceShown()
   },
   'doop:text-format': (d) => {
     if (Array.isArray(d.selectors))
