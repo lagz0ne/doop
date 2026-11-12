@@ -1,5 +1,6 @@
 import type { CSSProperties } from 'react'
 import { canEditOpenCanvas, useStore, type PanelTab } from '../lib/store'
+import { FULL_UI } from '../lib/fullUi'
 import { useOpenThreadCount } from '../lib/comments'
 import { navigate } from '../App'
 import { cn } from '@/lib/utils'
@@ -104,34 +105,36 @@ export function SideRail({
             <GearIcon />
           </ToolbarControl>
         )}
-        <DropdownMenu>
-          <Tooltip label={t('canvas.help')} side="left">
-            <DropdownMenuTrigger asChild>
-              <ToolbarButton
-                aria-label={t('canvas.help')}
-                className="data-[state=open]:bg-paper-deep data-[state=open]:text-ink"
-              >
-                <HelpIcon />
-              </ToolbarButton>
-            </DropdownMenuTrigger>
-          </Tooltip>
-          <DropdownMenuContent side="left" align="end" width="sm">
-            <DropdownMenuItem asChild>
-              <a href="/docs" target="_blank" rel="noopener noreferrer">
-                <BookOpenIcon /> {t('canvas.docs')}
-              </a>
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => openSupportChat()}>
-              <CommentIcon /> {t('canvas.contactSupport')}
-            </DropdownMenuItem>
-            {/* read when the menu opens, by which time /api/me has answered */}
-            {!guest && offersFeedback(currentMe()) && (
-              <DropdownMenuItem onSelect={openFeedback}>
-                <MegaphoneIcon /> {t('shell.sendFeedback')}
+        {FULL_UI && (
+          <DropdownMenu>
+            <Tooltip label={t('canvas.help')} side="left">
+              <DropdownMenuTrigger asChild>
+                <ToolbarButton
+                  aria-label={t('canvas.help')}
+                  className="data-[state=open]:bg-paper-deep data-[state=open]:text-ink"
+                >
+                  <HelpIcon />
+                </ToolbarButton>
+              </DropdownMenuTrigger>
+            </Tooltip>
+            <DropdownMenuContent side="left" align="end" width="sm">
+              <DropdownMenuItem asChild>
+                <a href="/docs" target="_blank" rel="noopener noreferrer">
+                  <BookOpenIcon /> {t('canvas.docs')}
+                </a>
               </DropdownMenuItem>
-            )}
-          </DropdownMenuContent>
-        </DropdownMenu>
+              <DropdownMenuItem onSelect={() => openSupportChat()}>
+                <CommentIcon /> {t('canvas.contactSupport')}
+              </DropdownMenuItem>
+              {/* read when the menu opens, by which time /api/me has answered */}
+              {!guest && offersFeedback(currentMe()) && (
+                <DropdownMenuItem onSelect={openFeedback}>
+                  <MegaphoneIcon /> {t('shell.sendFeedback')}
+                </DropdownMenuItem>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
         {/* the same account menu the dashboard rail opens, rather than
             jumping straight into renaming */}
         {!guest && <AccountMenu face side="left" align="end" />}
