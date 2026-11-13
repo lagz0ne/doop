@@ -9,6 +9,7 @@ import * as authSchema from './db/auth-schema.ts'
 import { store } from './store.ts'
 import * as demo from './demo.ts'
 import { embedPlugin } from './embed.ts'
+import { linkPlugin } from './shareLink.ts'
 import { mailerConfigured, sendMail } from './mailer.ts'
 import { acceptInvites, joinDefaultWorkspace } from './workspaces.ts'
 import { getInstanceSettings } from './instanceSettings.ts'
@@ -47,7 +48,8 @@ export function createdByOperator<T>(create: () => Promise<T>): Promise<T> {
  *  endpoint, since better-auth runs after-create hooks once the endpoint's
  *  transaction ends, outside any scope set inside the handler. */
 function letIn(ctx: unknown): boolean {
-  return !!operatorCreation.getStore() || (ctx as { path?: string } | null)?.path === '/embed/session'
+  const path = (ctx as { path?: string } | null)?.path
+  return !!operatorCreation.getStore() || path === '/embed/session' || path === '/link/session'
 }
 
 /**
@@ -717,6 +719,7 @@ function buildAuth() {
        actually decides linking, as intended. */
     plugins: [
       embedPlugin(),
+      linkPlugin(),
       /* ahead of mcp(): its authorize issues a code without the consent page
          unless the client asks for it (see server/mcpConsent.ts) */
       mcpConsentGuard(),

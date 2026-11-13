@@ -470,6 +470,13 @@
       "when": 1794535672070,
       "tag": "0067_embed_session",
       "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1794546908531,
+      "tag": "0068_share_link_password",
+      "breakpoints": true
     }
   ]
 }
