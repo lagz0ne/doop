@@ -90,6 +90,15 @@ import { auth, initAuth, syncAdmins, getUserName, loginProvidersConfig } from '.
 import { getInstanceSettings, hydrateInstanceSettings, loginPolicy } from './instanceSettings.ts'
 import { adminRouter } from './admin.ts'
 import { operatorRouter } from './operator.ts'
+import {
+  canvasForReviewer,
+  embedGrantOf,
+  embedRole,
+  embedRouteAllowed,
+  forReviewer,
+  presenceForReviewer,
+  type EmbedGrant,
+} from './embed.ts'
 import { communityRouter, parseListing, publishableFrames } from './community.ts'
 import { automationsRouter, startScheduler } from './automations.ts'
 import { startMcpTokenPrune } from './mcpTokens.ts'
@@ -366,6 +375,9 @@ interface Conn {
    *  when it was last sent (server/legacyFrames.ts), so a shared-style change sends just
    *  the frames it restyles */
   sent: SentFrames
+  /** an embedded review panel session: its role comes from the grant, and
+   *  the room reaches it through forReviewer */
+  embed?: EmbedGrant
 }
 
 /* What a signed-out guest is not sent: the team's conversation (comments,
@@ -417,6 +429,7 @@ function refreshPresenceImage(userId: string, image: string | undefined): void {
 function connRole(conn: Conn): CanvasRole | null {
   const canvas = store.getCanvas(conn.canvasId)
   if (!canvas) return null
+  if (conn.embed) return embedRole(conn.embed, canvas)
   return conn.userId ? canvasRole(conn.userId, canvas) : guestCanvasRole(canvas)
 }
 
@@ -459,7 +472,7 @@ function broadcast(canvasId: string, msg: ServerMessage, excludeClientId?: strin
   const composed = (frame: WireFrame) => (legacy ??= legacyFrameOf(canvasId, frame))
   for (const c of room(canvasId)) {
     if (excludeClientId && c.presence.clientId === excludeClientId) continue
-    const shown = c.userId ? msg : forGuest(msg)
+    const shown = c.embed ? forReviewer(msg) : c.userId ? msg : forGuest(msg)
     if (shown) send(c.ws, forPages(c, shown, composed))
   }
   if (msg.type === 'tokens') restyleForLegacy(canvasId, { tokens: true }, msg.actor)
@@ -1200,6 +1213,8 @@ declare global {
       user?: SessionUser
       /** admin's user id when this session is a "view as" — see /api/admin */
       impersonatedBy?: string
+      /** an embedded review panel session: its one canvas and role */
+      embed?: EmbedGrant
     }
   }
 }
@@ -1214,6 +1229,11 @@ app.use('/api', async (req, res, next) => {
     if (!session) return res.status(401).json({ error: 'unauthorized' })
     req.user = session.user
     req.impersonatedBy = (session.session as { impersonatedBy?: string | null }).impersonatedBy ?? undefined
+    /* an embedded review panel session reaches its canvas through a short
+       list of routes and nothing else (server/embed.ts) */
+    req.embed = embedGrantOf(session.session)
+    if (req.embed && !embedRouteAllowed(req.method, req.path))
+      return res.status(403).json({ error: 'not available in the review panel' })
     /* Viewing as someone else is read-only, full stop. Every doop mutation is
        a non-GET REST call — the websocket after `join` carries only cursor,
        editing and frame:drag — so this single rule covers the whole surface.
@@ -1501,8 +1521,13 @@ function requireCanvas(req: express.Request, res: express.Response, canvasId: st
   return checkRole(req, res, c, need) ? c : null
 }
 
+/** The caller's role on a canvas: an embed session's grant, else the account's. */
+function callerRole(req: express.Request, canvas: Canvas): CanvasRole | null {
+  return req.embed ? embedRole(req.embed, canvas) : canvasRole(req.user!.id, canvas)
+}
+
 function checkRole(req: express.Request, res: express.Response, canvas: Canvas, need: CanvasRole): boolean {
-  const role = canvasRole(req.user!.id, canvas)
+  const role = callerRole(req, canvas)
   if (!role) {
     res.status(403).json({ error: 'this canvas is private — ask the owner for access' })
     return false
@@ -1803,13 +1828,14 @@ app.post('/api/canvases/:id/duplicate', async (req, res) => {
 app.get('/api/canvases/:id', (req, res) => {
   const c = requireCanvas(req, res, req.params.id, 'view')
   /* the caller's own role rides along, so the editor knows to go read-only */
-  if (c)
-    res.json({
-      ...withWireComponents(c),
-      role: canvasRole(req.user!.id, c),
-      landingPageId: landingPageOf(c),
-      team: teamOfCanvas(c),
-    })
+  if (!c) return
+  const role = callerRole(req, c)
+  /* a reviewer reads the canvas without its memory, member list or agent team */
+  res.json(
+    req.embed
+      ? { ...canvasForReviewer(withWireComponents(c)), role, landingPageId: landingPageOf(c) }
+      : { ...withWireComponents(c), role, landingPageId: landingPageOf(c), team: teamOfCanvas(c) },
+  )
 })
 
 /* A workspace's admins can keep its canvases to the team (Workspace → General →
@@ -4073,7 +4099,9 @@ wss.on('connection', (ws, upgradeReq) => {
         return
       }
       /* checked before loading, so a denied join never loads the canvas */
-      if (!canvasRole(session.user.id, canvas)) {
+      const embed = embedGrantOf(session.session)
+      const roleOn = (c: Canvas) => (embed ? embedRole(embed, c) : canvasRole(session.user.id, c))
+      if (!roleOn(canvas)) {
         ws.close(4403, 'no access')
         return
       }
@@ -4090,7 +4118,7 @@ wss.on('connection', (ws, upgradeReq) => {
       }
       /* and again after: access removed while the canvas loaded must not
          still receive its designs and conversation */
-      const role = canvasRole(session.user.id, canvas)
+      const role = roleOn(canvas)
       if (!role) {
         ws.close(4403, 'no access')
         return
@@ -4120,6 +4148,7 @@ wss.on('connection', (ws, upgradeReq) => {
         onDemand,
         composes,
         sent,
+        embed,
       })
       const others = room(msg.canvasId)
         .filter((c) => c.ws !== ws && !c.silent)
@@ -4127,15 +4156,21 @@ wss.on('connection', (ws, upgradeReq) => {
       const agents = [...(agentPresences.get(msg.canvasId)?.values() ?? [])]
       send(ws, {
         type: 'init',
-        canvas: { ...opened.canvas, role, landingPageId: landingPageOf(canvas), team: teamOfCanvas(canvas) },
+        canvas: embed
+          ? { ...canvasForReviewer(opened.canvas), role, landingPageId: landingPageOf(canvas) }
+          : { ...opened.canvas, role, landingPageId: landingPageOf(canvas), team: teamOfCanvas(canvas) },
         loadedPageIds: opened.loadedPageIds,
-        presences: [...others, ...agents],
-        activity: actions.getActivity(msg.canvasId),
-        tasks: actions.getTasks(msg.canvasId),
-        feedback: actions.getFeedback(msg.canvasId),
+        presences: embed ? [...others, ...agents].map(presenceForReviewer) : [...others, ...agents],
+        ...(embed
+          ? { activity: [], tasks: [], feedback: [], decisions: [], proposals: [] }
+          : {
+              activity: actions.getActivity(msg.canvasId),
+              tasks: actions.getTasks(msg.canvasId),
+              feedback: actions.getFeedback(msg.canvasId),
+              decisions: actions.getDecisions(msg.canvasId),
+              proposals: actions.getProposals(msg.canvasId),
+            }),
         comments: actions.getComments(msg.canvasId),
-        decisions: actions.getDecisions(msg.canvasId),
-        proposals: actions.getProposals(msg.canvasId),
         selfColor: presence.color,
         serverBuild: BUILD_ID,
       })
