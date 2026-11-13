@@ -5,6 +5,7 @@ export const WEBHOOK_EVENTS = [
   'comment.replied',
   'comment.resolved',
   'frame.created',
+  'frame.approval',
   'task.completed',
   'task.failed',
 ] as const

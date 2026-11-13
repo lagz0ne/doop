@@ -156,7 +156,7 @@ describe('the canvas write entry, on its local host', () => {
     const approved = await runCanvasWrite(canvasId, {
       type: 'set-approval',
       frameId: id,
-      ready: true,
+      status: 'ready_for_dev',
       user: { id: 'u1', name: 'Ada' },
     })
     expect(approved?.approval).toMatchObject({ status: 'ready_for_dev', approvedBy: 'Ada' })
@@ -219,7 +219,13 @@ describe('the canvas write entry, on its local host', () => {
     for (const command of [
       { type: 'write-frame', frameId: frame.id, patch: { name: 'stale' }, actor: user, ifUpdatedAt: version },
       { type: 'delete-frame', frameId: frame.id, actor: user, ifUpdatedAt: version },
-      { type: 'set-approval', frameId: frame.id, ready: true, user: { id: 'u1', name: 'Ada' }, ifUpdatedAt: version },
+      {
+        type: 'set-approval',
+        frameId: frame.id,
+        status: 'ready_for_dev',
+        user: { id: 'u1', name: 'Ada' },
+        ifUpdatedAt: version,
+      },
     ] as const) {
       const refused = await runCanvasWrite(canvasId, command).catch((error: unknown) => error)
       expect(refused).toBeInstanceOf(FrameVersionConflict)

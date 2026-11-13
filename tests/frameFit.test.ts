@@ -702,7 +702,7 @@ describe.skipIf(!findBrowserPath())('fit_to_content in a browser', () => {
 
   it('withdraws sign-off like any resize', async () => {
     const frame = frameWith(doc(block(500)))
-    actions.setFrameApproval(frame.id, true, { id: OWNER, name: 'Fit Owner' })
+    actions.setFrameApproval(frame.id, 'ready_for_dev', { id: OWNER, name: 'Fit Owner' })
     await fit(frame)
     expect(store.getFrame(frame.id)!.approval?.status).toBe('needs_review')
   }, 60_000)
@@ -744,7 +744,7 @@ describe.skipIf(!findBrowserPath())('fit_to_content in a browser', () => {
       const frame = store.getFrame(created!.id)!
       const before = sent.length
       actions.updateFrame(frame.id, { height: frame.height }, agent())
-      actions.setFrameApproval(frame.id, true, { id: OWNER, name: 'Fit Owner' })
+      actions.setFrameApproval(frame.id, 'ready_for_dev', { id: OWNER, name: 'Fit Owner' })
       actions.restackFrames(canvasId, [{ id: frame.id, z: 99 }], agent())
       const updates = sent.slice(before).filter((message) => message.type === 'frame:updated')
       expect(updates).toHaveLength(3)

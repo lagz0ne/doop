@@ -902,10 +902,13 @@ function queueVersionWrite(frameId: string, canvasId: string, work: () => Promis
  *  to be written comes, once the canvas's queued component writes have landed (a reference
  *  needs its definition's row). A preview or a restore renders them from the components as
  *  they are then. */
-export function saveFrameVersion(version: FrameVersion) {
+/** `always`: file it even when the newest row holds the same state, so a
+ *  caller that hands its id on (a verdict's reviewed state) never points at a
+ *  row that was skipped. */
+export function saveFrameVersion(version: FrameVersion, opts: { always?: boolean } = {}) {
   queueVersionWrite(version.frameId, version.canvasId, async () => {
     if (componentsOf?.(version.canvasId)?.length) await pendingComponentWrites(version.canvasId)
-    await appendFrameVersion({ ...version, html: atRest(version.canvasId, version.html) })
+    await appendFrameVersion({ ...version, html: atRest(version.canvasId, version.html) }, opts.always)
   })
 }
 
@@ -915,7 +918,7 @@ function pendingVersionWrites(pick: (frameId: string, canvasId: string) => boole
   return Promise.allSettled(queued)
 }
 
-async function appendFrameVersion(version: FrameVersion) {
+async function appendFrameVersion(version: FrameVersion, always = false) {
   /* a burst that ended where it began (an edit typed and reverted) would
      snapshot the same state twice — the newest row already holds it. Size
      counts: the same document at another frame size is a state of its own */
@@ -925,7 +928,13 @@ async function appendFrameVersion(version: FrameVersion) {
     .where(eq(t.frameVersions.frameId, version.frameId))
     .orderBy(desc(t.frameVersions.savedAt))
     .limit(1)
-  if (latest && latest.html === version.html && latest.width === version.width && latest.height === version.height)
+  if (
+    !always &&
+    latest &&
+    latest.html === version.html &&
+    latest.width === version.width &&
+    latest.height === version.height
+  )
     return
   await db.insert(t.frameVersions).values({
     id: version.id,

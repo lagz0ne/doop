@@ -49,7 +49,7 @@ async function leftBehind() {
     { name: 'Page', html: doc('<doop-use component="Badge"></doop-use>') },
     actor,
   )!
-  actions.setFrameApproval(page.id, true, { id: 'u', name: 'Reviewer' })
+  actions.setFrameApproval(page.id, 'ready_for_dev', { id: 'u', name: 'Reviewer' })
   const stale = store.getFrame(page.id)!.html
   const main = store.getFrame(def.mainFrameId!)!
   for (const frame of store.getCanvas(canvas.id)!.frames) rows.frames.set(frame.id, frame.html)

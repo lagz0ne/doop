@@ -141,11 +141,11 @@ export type RestackFramesCommand = {
   actor: Actor
 }
 
-/** A person's sign-off, or its withdrawal (actions.setFrameApproval). */
+/** A person's verdict (sign-off or changes requested), or its withdrawal (actions.setFrameApproval). */
 export type SetApprovalCommand = {
   type: 'set-approval'
   frameId: string
-  ready: boolean
+  status: actions.ApprovalVerdict
   user: { id: string; name: string }
   /** the version the person reviewed: signed off only while the frame is still at it */
   ifUpdatedAt?: number
@@ -658,7 +658,7 @@ const local = {
     return updateFrameMeta(canvas, command.frameId, command.patch, command.actor)
   },
   'restack-frames': (canvasId, command) => actions.restackFrames(canvasId, command.frames, command.actor),
-  'set-approval': (_canvasId, command) => actions.setFrameApproval(command.frameId, command.ready, command.user),
+  'set-approval': (_canvasId, command) => actions.setFrameApproval(command.frameId, command.status, command.user),
   'agent-approval': (_canvasId, command) =>
     actions.agentSetFrameApproval(command.frameId, command.status, command.user, command.actor),
   'delete-frame': (_canvasId, command) => actions.deleteFrame(command.frameId, command.actor),
