@@ -1017,13 +1017,14 @@ export async function addElementComment(
   input: FrameAnchorInput & { text: string; mentions?: ResolvedMentions },
   from: string,
   fromUserId?: string,
+  kind: ActorKind = 'user',
 ): Promise<ElementComment | undefined> {
   const frame = store.getFrame(frameId)
   if (!frame || !input.text.trim()) return undefined
   const anchor = await frameAnchor(frame, input, from)
   /* a frame deleted while its element was being stamped takes no comment */
   if (!store.getFrame(frameId)) return undefined
-  return postComment(frame.canvasId, anchor, input.text, from, fromUserId, 'user', undefined, input.mentions)
+  return postComment(frame.canvasId, anchor, input.text, from, fromUserId, kind, undefined, input.mentions)
 }
 
 /** The anchor as it is written onto a comment; what the anchor does not
@@ -1241,6 +1242,7 @@ export function addCanvasComment(
   input: { pageId: string; x: number; y: number; text: string; mentions?: ResolvedMentions },
   from: string,
   fromUserId?: string,
+  kind: ActorKind = 'user',
 ): ElementComment | undefined {
   const canvas = store.getCanvas(canvasId)
   if (!canvas || !canvasPages(canvas).some((page) => page.id === input.pageId)) return undefined
@@ -1251,7 +1253,7 @@ export function addCanvasComment(
     input.text,
     from,
     fromUserId,
-    'user',
+    kind,
     undefined,
     input.mentions,
   )
