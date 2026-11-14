@@ -477,6 +477,13 @@
       "when": 1794546908531,
       "tag": "0068_share_link_password",
       "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "7",
+      "when": 1794643680290,
+      "tag": "0069_webhook_canvases",
+      "breakpoints": true
     }
   ]
 }
