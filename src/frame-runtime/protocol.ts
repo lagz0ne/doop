@@ -56,6 +56,10 @@ export interface FrameRequests {
   }
   /** every pending save sent; answered over the private port, after those saves */
   'doop:settle': { send: NoFields; reply: NoFields }
+  /** answered two animation frames on, which puts a paint behind it: the
+   *  editor takes a picture off a document shown again (zoomPictures.ts) only
+   *  when the document is there to see */
+  'doop:painted': { send: NoFields; reply: NoFields }
   'doop:style': {
     send: { selector: string; styles: StylePatch; uniformText: boolean }
     reply: { ok: boolean; info: ElementInfo | null }

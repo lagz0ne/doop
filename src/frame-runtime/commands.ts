@@ -259,6 +259,9 @@ const handlers: { [T in CommandType]: (d: EditorMessageOf<T>, ev: MessageEvent) 
     // Undo must receive all pending saves before this acknowledgement.
     if (runtimePort) sendToEditor({ event: 'settled', reqId: d.reqId })
   },
+  'doop:painted': (d) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => answer('doop:painted-result', d.reqId, {})))
+  },
   'doop:style': (d) => {
     if (!d.styles || typeof d.styles !== 'object') return
     const applied = applyStyle(d.selector, d.styles, d.uniformText === true)
