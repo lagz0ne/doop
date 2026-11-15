@@ -78,6 +78,7 @@ import { MAX_FONT_BYTES } from '../shared/fonts.ts'
 import { tokensCss, tokensMarkdown, tokensTailwind, type TokenEdit, type TokenResult } from '../shared/designTokens.ts'
 import {
   canManageCanvas,
+  canSetLink,
   canvasRole,
   guestCanvasRole,
   hasDurableCanvasAccess,
@@ -1796,6 +1797,7 @@ app.get('/api/canvases', async (req, res) => {
       }
       return {
         ...c,
+        ...linkRight(req.user!.id, store.getCanvas(c.id)),
         people: canvasPeopleIds(c.id).map((id) => ({
           id,
           name: users.get(id)?.name ?? 'Unknown',
@@ -1807,6 +1809,11 @@ app.get('/api/canvases', async (req, res) => {
     }),
   )
 })
+
+/** `canSetLink: true` on a person's copy of a canvas when they may set its link */
+function linkRight(userId: string | undefined, c: Canvas | undefined): { canSetLink?: true } {
+  return c && canSetLink(userId, c) ? { canSetLink: true } : {}
+}
 
 /** owner first, then invited members, each once */
 function canvasPeopleIds(canvasId: string): string[] {
@@ -1866,7 +1873,13 @@ app.get('/api/canvases/:id', (req, res) => {
   res.json(
     req.embed
       ? { ...canvasForReviewer(withWireComponents(c)), role, landingPageId: landingPageOf(c) }
-      : { ...withWireComponents(c), role, landingPageId: landingPageOf(c), team: teamOfCanvas(c) },
+      : {
+          ...withWireComponents(c),
+          role,
+          landingPageId: landingPageOf(c),
+          team: teamOfCanvas(c),
+          ...linkRight(req.user?.id, c),
+        },
   )
 })
 
@@ -1874,7 +1887,7 @@ app.get('/api/canvases/:id', (req, res) => {
    Link sharing): no share link for anyone, no Community listing. */
 const LINK_SHARING_OFF = 'this workspace’s admins have turned off sharing outside the workspace'
 
-/* Community gallery listing — the owner's call alone, like link access.
+/* Community gallery listing — the owner's call alone (link access is any editor's, canSetLink).
    PUT both lists and re-describes; DELETE takes it down. */
 app.put('/api/canvases/:id/publish', (req, res) => {
   const c = requireCanvas(req, res, req.params.id, 'edit')
@@ -1964,9 +1977,10 @@ app.patch('/api/canvases/:id', async (req, res) => {
   const c = requireCanvas(req, res, req.params.id, 'edit')
   if (!c) return
   const { name, linkAccess, linkPassword } = req.body ?? {}
-  /* the link policy is the owner's alone — collaborators can rename, not lock */
+  /* the canvas's own people set the link (canSetLink); someone in by the link alone cannot widen it */
   if (linkAccess !== undefined || linkPassword !== undefined) {
-    if (c.ownerId !== req.user!.id) return res.status(403).json({ error: 'only the owner can change link access' })
+    if (!canSetLink(req.user!.id, c))
+      return res.status(403).json({ error: 'only the canvas’s editors can change link access' })
     if (linkAccess !== undefined && !isLinkAccess(linkAccess))
       return res.status(400).json({ error: 'linkAccess must be "none", "view", "comment", "review" or "edit"' })
     if (linkAccess !== undefined && linkAccess !== 'none' && !workspaces.linkSharingAllowed(c.workspaceId))
@@ -4207,7 +4221,13 @@ wss.on('connection', (ws, upgradeReq) => {
         type: 'init',
         canvas: embed
           ? { ...canvasForReviewer(opened.canvas), role, landingPageId: landingPageOf(canvas) }
-          : { ...opened.canvas, role, landingPageId: landingPageOf(canvas), team: teamOfCanvas(canvas) },
+          : {
+              ...opened.canvas,
+              role,
+              landingPageId: landingPageOf(canvas),
+              team: teamOfCanvas(canvas),
+              ...linkRight(session.user.id, canvas),
+            },
         loadedPageIds: opened.loadedPageIds,
         presences: embed ? [...others, ...agents].map(presenceForReviewer) : [...others, ...agents],
         ...(embed
