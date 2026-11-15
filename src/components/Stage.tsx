@@ -66,6 +66,7 @@ import { useCanvasDrawing } from './CanvasDrawing'
 import { CommentThreadLayer, FrameLabelLayer } from './FrameLabelLayer'
 import { pixelGridLines } from './PixelGrid'
 import { chromeZoomStale, layoutZoomFor } from '../lib/layoutZoom'
+import { GRID_ZOOM_DRIFT, gridPaintZoom, gridStale, gridTransform } from '../lib/stageGrid'
 import { useT, type PlainMessageKey } from '../lib/i18n'
 import { NO_INSETS, fitBox, fitColumnStart, type StageInsets } from '../lib/viewFit'
 import { spaceWouldScroll } from '../lib/spaceScroll'
@@ -320,9 +321,11 @@ export function Stage({
   }, [])
   /* the page whose previews have a density (see the culling effect) */
   const previewPage = useRef<string | null>(null)
-  /* the zoom last written to the DOM (see apply) */
+  /* the zooms last written to the DOM (see apply): the chrome's, the label
+     layer's, and the one the pixel grid was painted at */
   const appliedZoom = useRef<number | null>(null)
   const labelZoom = useRef<number | null>(null)
+  const pixelZoom = useRef<number | null>(null)
   const zoomLabelRef = useRef<HTMLSpanElement>(null)
   const setViewport = useStore((s) => s.setViewport)
   const canvas = usePageCanvas()
@@ -393,6 +396,38 @@ export function Stage({
       appliedZoom.current = zoom
       ref.current.style.setProperty('--zoom', String(zoom))
     }
+    /* The pixel grid is scaled while the zoom moves and painted afresh when
+       it drifts out of its band or the camera rests (stageGrid.ts); a pan
+       writes its translate alone. */
+    function writeGrids(vp: { x: number; y: number; zoom: number }, exact: boolean) {
+      const pixels = pixelGridRef.current
+      if (pixels) {
+        const opacity = useStore.getState().viewOptions.pixelGrid ? pixelGridOpacity(vp.zoom) : 0
+        /* hidden below the zoom where pixels show: then a pan writes nothing
+           here, and the frame stays a compositor-only transform */
+        if (pixels.hidden !== (opacity === 0)) pixels.hidden = opacity === 0
+        /* the frames' own grids read the same fade */
+        const fade = String(opacity)
+        const stage = ref.current
+        if (stage && stage.style.getPropertyValue('--pixel-grid') !== fade)
+          stage.style.setProperty('--pixel-grid', fade)
+        if (opacity === 0) pixelZoom.current = null
+        else {
+          pixels.style.opacity = fade
+          if (exact ? pixelZoom.current !== vp.zoom : gridStale(pixelZoom.current, vp.zoom, GRID_ZOOM_DRIFT)) {
+            pixelZoom.current = exact ? vp.zoom : gridPaintZoom(pixelZoom.current, vp.zoom, GRID_ZOOM_DRIFT)
+            pixels.style.backgroundSize = `${pixelZoom.current}px ${pixelZoom.current}px`
+          }
+          pixels.style.transform = gridTransform(vp, 1, pixelZoom.current ?? vp.zoom)
+        }
+      }
+    }
+    /* the camera has held its zoom still: the chrome and the grids get it exactly */
+    function zoomAtRest() {
+      const vp = useStore.getState().viewport
+      writeChromeZoom(vp.zoom)
+      writeGrids(vp, true)
+    }
     function apply(vp: { x: number; y: number; zoom: number }, exact = false) {
       const world = worldRef.current
       const stage = ref.current
@@ -418,23 +453,7 @@ export function Stage({
          restyles the whole canvas: it follows a moving camera in steps and
          catches up when the camera rests (chromeZoomStale, layoutZoom.ts) */
       if (exact || chromeZoomStale(appliedZoom.current, vp.zoom)) writeChromeZoom(vp.zoom)
-      const pixels = pixelGridRef.current
-      if (pixels) {
-        const opacity = useStore.getState().viewOptions.pixelGrid ? pixelGridOpacity(vp.zoom) : 0
-        /* hidden below the zoom where pixels show: then a pan writes nothing
-           here, and the frame stays a compositor-only transform */
-        if (pixels.hidden !== (opacity === 0)) pixels.hidden = opacity === 0
-        /* the frames' own grids read the same fade */
-        const fade = String(opacity)
-        if (stage.style.getPropertyValue('--pixel-grid') !== fade) stage.style.setProperty('--pixel-grid', fade)
-        if (opacity !== 0) {
-          pixels.style.opacity = fade
-          pixels.style.backgroundSize = `${vp.zoom}px ${vp.zoom}px`
-          const px = (((vp.x % vp.zoom) + vp.zoom) % vp.zoom) - vp.zoom
-          const py = (((vp.y % vp.zoom) + vp.zoom) % vp.zoom) - vp.zoom
-          pixels.style.transform = `translate(${px}px, ${py}px)`
-        }
-      }
+      writeGrids(vp, exact)
       /* replacing a text node repaints the pill even when it reads the same */
       const percent = `${Math.round(vp.zoom * 100)}%`
       if (zoomLabelRef.current && zoomLabelRef.current.textContent !== percent)
@@ -466,8 +485,9 @@ export function Stage({
       apply(s.viewport)
       if (ref.current) sendViewport(s.viewport, ref.current)
       window.clearTimeout(chromeRest)
-      if (appliedZoom.current !== s.viewport.zoom)
-        chromeRest = window.setTimeout(() => writeChromeZoom(useStore.getState().viewport.zoom), CHROME_ZOOM_REST_MS)
+      const zoom = s.viewport.zoom
+      if (appliedZoom.current !== zoom || (pixelZoom.current ?? zoom) !== zoom)
+        chromeRest = window.setTimeout(zoomAtRest, CHROME_ZOOM_REST_MS)
       window.clearTimeout(settle)
       settle = window.setTimeout(() => {
         setLayoutZoom(layoutZoomFor(useStore.getState().viewport.zoom, MAX_ZOOM))
