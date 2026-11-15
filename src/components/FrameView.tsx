@@ -102,6 +102,11 @@ import { composeFrame, frameSource, useComposedFrame } from '@/lib/frameCompose'
 import { canvasFonts } from '../lib/customFonts'
 import { t as translate, useT } from '../lib/i18n'
 
+/** `<script>`, inline event handlers or `javascript:` URLs: anything that runs inside the frame. */
+function hasExecutableContent(html: string): boolean {
+  return /<script[\s>]|\son[a-z]+\s*=|javascript:/i.test(html)
+}
+
 /** ?comment=<rootId> — the link in a comment email. The thread opens once
  *  Stage has selected the linked frame (deselection closes popovers, and on
  *  first paint no frame is selected yet). Frames that do not hold the
@@ -2072,6 +2077,17 @@ export const FrameView = memo(function FrameView({
       /* the runtime's document carries what was composed into it (component stylesheets,
          token values): the store, the undo history and the server get its source */
       const edited = frameSource(serialized)
+      /* A script inside the frame can post doop:edited too (the runtime's
+         own guard only filters messages going INTO the frame), and the save
+         below would then store frame-authored HTML under the viewer's name.
+         Only a document without executable content can be an edit session
+         this panel started, so a frame that carries script, inline handlers
+         or javascript: URLs, before or after the edit, is never saved from
+         here (by message or over the runtime port); it is still rendered.
+         Matches canEdit, which already refuses inline editing of script
+         frames. */
+      const stored = useStore.getState().canvas?.frames.find((f) => f.id === frame.id)?.html ?? ''
+      if (hasExecutableContent(stored) || hasExecutableContent(edited)) return
       // The runtime already has this document. Echoing it through the HTML
       // throttle can overwrite a newer style edit still waiting to save.
       localHtml.current = edited
