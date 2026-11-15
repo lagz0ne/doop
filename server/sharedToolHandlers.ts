@@ -3,6 +3,7 @@ import * as actions from './actions.ts'
 import type { SharedToolName, TOOL_SHAPES } from './agentToolShapes.ts'
 import { canvasOverview } from './canvasOverview.ts'
 import { runCanvasWrite } from './canvasWrites.ts'
+import { env } from './env.ts'
 import { captureFeature, captureTokenResults } from './featureEvents.ts'
 import type { Surface } from './inlineData.ts'
 import { addPage, pageList, savePages } from './pageTools.ts'
@@ -120,6 +121,14 @@ const HANDLERS: { [Name in SharedToolName]?: SharedToolHandler<Name> } = {
   set_guidelines: {
     access: 'edit',
     run({ name, markdown, title }, { canvas, actor }) {
+      /* style guides are read by every later run as rules, so an instance can
+         keep their writing to people */
+      if (!env.AGENT_GUIDELINE_WRITES)
+        return {
+          ok: false,
+          error:
+            'style guides on this instance are written by people (AGENT_GUIDELINE_WRITES=false); propose the change in a comment instead',
+        }
       try {
         const doc = actions.setGuideline(canvas.id, name, markdown, actor, undefined, title)
         if (doc === undefined) return { ok: false, error: `canvas ${canvas.id} not found` }
