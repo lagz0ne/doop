@@ -1966,8 +1966,9 @@ export const FrameView = memo(function FrameView({
   }, [selected]) // oxlint-disable-line react-hooks/exhaustive-deps
 
   /* ---- inline text editing ---- */
-  /* a script in the document it shows, a component's framework script included */
-  const canEdit = !!frame.html && !stream && !frame.locked && !readOnly && !/<script/i.test(composed)
+  /* executable content in the document it shows, a component's framework script
+     included: saveEdited refuses its edits, so none is offered */
+  const canEdit = !!frame.html && !stream && !frame.locked && !readOnly && !hasExecutableContent(composed)
 
   async function enterGroup(at: { x: number; y: number }): Promise<boolean> {
     const selected = pickedHere()

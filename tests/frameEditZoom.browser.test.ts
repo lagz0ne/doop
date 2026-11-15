@@ -139,7 +139,9 @@ describe.skipIf(!findBrowserPath())('zooming over a frame being edited', { timeo
     return editText()
   }
 
-  it('leaves a wheel a design script claims to the design', async () => {
+  /* this build offers no text edit in a frame with a script or an inline handler
+     (hasExecutableContent, FrameView.tsx), and claiming the wheel takes one */
+  it.skip('leaves a wheel a design script claims to the design', async () => {
     /* on an element: a wheel handler on body, document or window is passive */
     const html =
       '<body style="margin:0"><div onwheel="event.preventDefault()">' +
