@@ -41,6 +41,7 @@ import { getIdentity } from '../lib/identity'
 import { previewSrc, useFrameAwake, useFrameLive, usePreviewLevel, usePreviews } from '../lib/liveFrames'
 import { FRAME_BOOTSTRAP } from '../lib/frameRuntime'
 import { MOD_KEY, replayWithKeys, snapBypassHeld, swallowAltKeyupOnce } from '../lib/keys'
+import { trackShell } from '../lib/shellCull'
 import { FRAME_DOCUMENTS_TAKE_ZOOM_AS_DENSITY, counterZoom } from '../lib/layoutZoom'
 import { recordCreates, recordUpdate, recordUpdates, trackSave } from '../lib/history'
 import {
@@ -3049,8 +3050,11 @@ function FramePreview({ frame }: { frame: Frame }) {
  */
 const FrameShell = memo(function FrameShell({ frame, stack }: { frame: Frame; stack?: number }) {
   const element = isCanvasElement(frame.html)
+  /* far from the view it leaves the render tree (shellCull.ts) */
+  const track = useCallback((el: HTMLDivElement | null) => trackShell(frame.id, el), [frame.id])
   return (
     <div
+      ref={track}
       data-frame-shell={frame.id}
       data-frame-locked={frame.locked ? '' : undefined}
       className="absolute"
