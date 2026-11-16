@@ -69,6 +69,9 @@ export function ZoomControls({
   }
   /* phones have no room for shortcut hints, and no keyboard to use them */
   const hint = (keys: string) => !isMobile && <MenuHint>{keys}</MenuHint>
+  /* in a phone's dock the level alone: a pinch zooms, and the menu has the
+     steps, so the dock stays one row a thumb can reach */
+  const steps = !(inline && isMobile)
 
   return (
     <Toolbar
@@ -85,9 +88,11 @@ export function ZoomControls({
       )}
     >
       {viewOptions.renderer && <RendererLabel />}
-      <ToolbarButton aria-label={t('canvas.zoomOut')} onClick={onZoomOut}>
-        <MinusIcon />
-      </ToolbarButton>
+      {steps && (
+        <ToolbarButton aria-label={t('canvas.zoomOut')} onClick={onZoomOut}>
+          <MinusIcon />
+        </ToolbarButton>
+      )}
       <DropdownMenu open={open} onOpenChange={onOpenChange}>
         <DropdownMenuTrigger asChild>
           <ToolbarButton
@@ -167,9 +172,11 @@ export function ZoomControls({
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
-      <ToolbarButton aria-label={t('canvas.zoomIn')} onClick={onZoomIn}>
-        <PlusIcon />
-      </ToolbarButton>
+      {steps && (
+        <ToolbarButton aria-label={t('canvas.zoomIn')} onClick={onZoomIn}>
+          <PlusIcon />
+        </ToolbarButton>
+      )}
     </Toolbar>
   )
 }
