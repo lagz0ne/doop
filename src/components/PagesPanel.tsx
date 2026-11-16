@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { nanoid } from 'nanoid'
 import { canvasPages } from '../../shared/pages'
 import type { CanvasPageInfo } from '../../shared/types'
@@ -30,17 +30,7 @@ import { useT } from '@/lib/i18n'
 export const sectionHeading = 'text-caption font-normal text-ink-faint'
 const sectionBtn = 'size-5 rounded-tag text-ink-faint hover:bg-paper-deep hover:text-ink'
 
-export function PagesPanel({
-  canvasId,
-  fill = false,
-  headerEnd,
-}: {
-  canvasId: string
-  fill?: boolean
-  /** the pages are the whole panel (the reviewer layout): their heading is
-   *  the panel's header, ending in this (its collapse or close control) */
-  headerEnd?: ReactNode
-}) {
+export function PagesPanel({ canvasId }: { canvasId: string }) {
   const [pagesPct, setPagesPct] = usePagesPct(canvasId)
   const canvas = useStore((s) => s.canvas)
   const activePageId = useStore((s) => s.activePageId)
@@ -344,45 +334,18 @@ export function PagesPanel({
   return (
     <div
       data-slot="pages-panel"
-      className={cn('relative flex flex-none flex-col', fill ? 'min-h-0 flex-1' : 'border-b border-line-soft')}
+      className="relative flex flex-none flex-col border-b border-line-soft"
       style={
-        /* filling the panel (the reviewer layout), the pages have no split to keep */
-        fill
-          ? undefined
-          : pagesPct === null
-            ? { maxHeight: pagesHeightCss(100, minPx) }
-            : { height: pagesHeightCss(pagesPct, minPx) }
+        pagesPct === null ? { maxHeight: pagesHeightCss(100, minPx) } : { height: pagesHeightCss(pagesPct, minPx) }
       }
     >
-      {headerEnd ? (
-        <div className="flex h-10 flex-none items-center gap-1 border-b border-line-soft pr-2 pl-3.5">
-          <span
-            data-slot="page-section-heading"
-            className="flex flex-1 items-center gap-[7px] text-[12px] font-medium text-ink"
-          >
-            <PageIcon className="size-3.5 text-ink-faint" />
-            {t('panels.pagesTitle')}
-          </span>
-          {!readOnly && addPage}
-          {headerEnd}
-        </div>
-      ) : (
-        <div className={cn('mt-1.5 flex h-6 flex-none items-center justify-between pr-2.5 pl-3.5', sectionHeading)}>
-          <span data-slot="page-section-heading" className={sectionHeading}>
-            {t('panels.pagesTitle')}
-          </span>
-          {!readOnly && addPage}
-        </div>
-      )}
-      <div
-        className={cn(
-          'min-h-0 overflow-y-auto px-2 pb-1',
-          headerEnd && 'pt-1.5',
-          fill ? 'flex-1' : pagesPct === null && 'max-h-[30vh]',
-        )}
-      >
-        {list}
+      <div className={cn('mt-1.5 flex h-6 flex-none items-center justify-between pr-2.5 pl-3.5', sectionHeading)}>
+        <span data-slot="page-section-heading" className={sectionHeading}>
+          {t('panels.pagesTitle')}
+        </span>
+        {!readOnly && addPage}
       </div>
+      <div className={cn('min-h-0 overflow-y-auto px-2 pb-1', pagesPct === null && 'max-h-[30vh]')}>{list}</div>
       {showMovePicker && (
         /* the canvas shortcuts listen on window: ⌫ would delete the frames
            being moved and typed letters would switch tools, so the picker's
@@ -405,7 +368,7 @@ export function PagesPanel({
           </Select>
         </div>
       )}
-      {!fill && <PagesSplitHandle minPx={minPx} onChange={setPagesPct} />}
+      <PagesSplitHandle minPx={minPx} onChange={setPagesPct} />
     </div>
   )
 }
