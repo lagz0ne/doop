@@ -45,6 +45,7 @@ const BY_CONTEXT = [
   'list_webhooks',
   'test_webhook',
   'delete_webhook',
+  'get_focus', // a card carries the selection its person made (scope)
 ]
 
 /** Real gaps: MCP agents can do these and resident agents cannot yet. */
