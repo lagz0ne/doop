@@ -634,12 +634,13 @@ function useRailOffers() {
           openFeedback()
         }
       : null,
-    upgrade: offersUpgrade(me)
-      ? () => {
-          setDrawer(false)
-          openUpgrade({ source: 'rail' })
-        }
-      : null,
+    upgrade:
+      FULL_UI && offersUpgrade(me)
+        ? () => {
+            setDrawer(false)
+            openUpgrade({ source: 'rail' })
+          }
+        : null,
   }
 }
 
