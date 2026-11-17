@@ -41,7 +41,7 @@ const canvas: Canvas = {
 
 const setViewport = (page: Page, vp: { x: number; y: number; zoom: number }) =>
   page.evaluate(
-    `import('/src/lib/store.ts').then(({ useStore }) => { useStore.getState().setViewport(${JSON.stringify(vp)}) })`,
+    `window.testImport('/src/lib/store.ts').then(({ useStore }) => { useStore.getState().setViewport(${JSON.stringify(vp)}) })`,
   )
 const grids = (page: Page) =>
   page.evaluate(() => {
