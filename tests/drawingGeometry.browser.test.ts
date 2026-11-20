@@ -13,7 +13,7 @@ import {
   waitForFrames,
 } from './drawingPage'
 import type { Frame } from '../shared/types'
-import { screenshotPath } from './browser'
+import { screenshotPath, viewsLive } from './browser'
 
 describe.skipIf(!findBrowserPath())('drawing on the canvas', { timeout: 30_000 }, () => {
   drawingPage()
@@ -575,6 +575,7 @@ describe.skipIf(!findBrowserPath())('drawing on the canvas', { timeout: 30_000 }
       },
     ])
     await page.waitForSelector('iframe[title="Full"]')
+    await viewsLive(page)
     await page.keyboard.press('c')
     const title = (await (await page.waitForSelector('[data-frame-title]'))!.boundingBox())!
     /* hovering the name outlines the whole frame */

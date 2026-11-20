@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { Page } from 'puppeteer-core'
 import { findBrowserPath } from '../server/screenshot'
-import { editingFrame, pagePerTest } from './browser'
+import { editingFrame, pagePerTest, viewsLive } from './browser'
 import { canvasFrame, openCanvasPage, showCanvasPage } from './canvasPageFixture'
 
 /* While a frame's text is being edited the canvas lifts its shield, so a
@@ -20,6 +20,7 @@ describe.skipIf(!findBrowserPath())('zooming over a frame being edited', { timeo
     page.setDefaultTimeout(10_000)
     await page.setViewport({ width: 1400, height: 900 })
     await openCanvasPage(page, [TEXT])
+    await viewsLive(page)
   })
 
   const surface = () =>
@@ -99,6 +100,7 @@ describe.skipIf(!findBrowserPath())('zooming over a frame being edited', { timeo
 
   it('zooms about the pointer on a rotated frame', async () => {
     await showCanvasPage(page, [{ ...TEXT, rotation: 30 }])
+    await viewsLive(page)
     const centre = () =>
       page.$eval('[data-frame-surface]', (el) => {
         const r = el.getBoundingClientRect()
@@ -136,6 +138,7 @@ describe.skipIf(!findBrowserPath())('zooming over a frame being edited', { timeo
   async function editDesign(body: string, bodyStyle = 'margin:0') {
     const html = `<body style="${bodyStyle}"><p id="copy" style="font:32px/1.4 Arial;margin:40px">Edit me</p>${body}</body>`
     await showCanvasPage(page, [{ ...TEXT, html }])
+    await viewsLive(page)
     return editText()
   }
 
@@ -147,6 +150,7 @@ describe.skipIf(!findBrowserPath())('zooming over a frame being edited', { timeo
       '<body style="margin:0"><div onwheel="event.preventDefault()">' +
       '<p id="copy" style="font:32px/1.4 Arial;margin:40px">Edit me</p></div></body>'
     await showCanvasPage(page, [{ ...TEXT, html }])
+    await viewsLive(page)
     const at = await editText()
     const before = await surface()
     await plainWheel(at, 100)
@@ -165,6 +169,7 @@ describe.skipIf(!findBrowserPath())('zooming over a frame being edited', { timeo
       '<body style="margin:0"><div id="box" dir="rtl" style="width:600px;height:400px;overflow:auto">' +
       '<p id="copy" style="font:32px/1.4 Arial;margin:40px;width:2000px;text-align:left" dir="ltr">Edit me</p></div></body>'
     await showCanvasPage(page, [{ ...TEXT, html }])
+    await viewsLive(page)
     const at = await editText()
     const frame = await editingFrame(page)
     const before = await surface()
@@ -188,6 +193,7 @@ describe.skipIf(!findBrowserPath())('zooming over a frame being edited', { timeo
       '<body style="margin:0"><div id="box" style="height:300px;overflow:auto;display:flex;flex-direction:column-reverse">' +
       '<p id="copy" style="font:32px/1.4 Arial;margin:40px;flex:none">Edit me</p><div style="height:400px;flex:none"></div></div></body>'
     await showCanvasPage(page, [{ ...TEXT, html }])
+    await viewsLive(page)
     const frame = page.frames().find((f) => f !== page.mainFrame() && !f.detached)!
     /* the text sits at the box's bottom, where it starts scrolled */
     const text = await frame.$eval('#copy', (el) => {
@@ -211,6 +217,7 @@ describe.skipIf(!findBrowserPath())('zooming over a frame being edited', { timeo
       '<body style="margin:0"><div id="box" style="height:300px;overflow:auto">' +
       '<p id="copy" style="font:32px/1.4 Arial;margin:40px">Edit me</p><div style="height:400px"></div></div></body>'
     await showCanvasPage(page, [{ ...TEXT, html }])
+    await viewsLive(page)
     const at = await editText()
     const frame = page.frames().find((f) => f !== page.mainFrame())!
     const before = await surface()

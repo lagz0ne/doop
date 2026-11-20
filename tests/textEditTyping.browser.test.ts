@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { Page } from 'puppeteer-core'
 import { findBrowserPath } from '../server/screenshot'
-import { editingFrame, pagePerTest } from './browser'
+import { editingFrame, pagePerTest, viewsLive } from './browser'
 import { canvasFrame, openCanvasPage } from './canvasPageFixture'
 
 /* A double-click on text opens it for editing with all of it selected, and
@@ -29,6 +29,7 @@ describe.skipIf(!findBrowserPath())('typing into text opened by a double-click',
     page.setDefaultTimeout(10_000)
     await page.setViewport({ width: 1400, height: 900 })
     await openCanvasPage(page, [FRAME, SHAPE])
+    await viewsLive(page)
   })
 
   /** the screen point of design point (dx, dy) in the frame named `name` */

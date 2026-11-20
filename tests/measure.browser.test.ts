@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { Page } from 'puppeteer-core'
 import { findBrowserPath } from '../server/screenshot'
-import { pagePerTest } from './browser'
+import { pagePerTest, viewsLive } from './browser'
 import { canvasFrame, openCanvasPage } from './canvasPageFixture'
 
 const BOXES = `<!doctype html><html><head><style>
@@ -23,6 +23,8 @@ describe.skipIf(!findBrowserPath())('⌥ distances', () => {
     page.setDefaultTimeout(10_000)
     await page.setViewport({ width: 1600, height: 1000 })
     await openCanvasPage(page, [LEFT, RIGHT])
+    /* a shell has a [data-frame-surface] too: wait for the views before counting them */
+    await viewsLive(page)
   })
 
   /** a design point of a frame, on screen */

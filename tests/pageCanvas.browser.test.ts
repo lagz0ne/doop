@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { Page } from 'puppeteer-core'
 import { findBrowserPath } from '../server/screenshot'
-import { fixtureUrl, frameBarrier, pagePerTest } from './browser'
+import { fixtureUrl, frameBarrier, pagePerTest, viewsLive } from './browser'
 import { openCanvasPage, showCanvasPage } from './canvasPageFixture'
 import type { Canvas, Frame } from '../shared/types'
 
@@ -230,7 +230,11 @@ describe.skipIf(!findBrowserPath())('page camera and snapping', { timeout: 30_00
         <p><a id="missing" href="/c/c?frame=missing">Missing frame</a></p>`,
     }
     const target = { ...frame('target', 'second', 3000), html: '<h1 data-doop-id="h1h1h1">Research</h1>' }
+    /* the directory, 3500px tall, is fitted on screen below reading size, where this build
+       shows a frame's picture and drops its document (liveFrames.ts); the links need the document */
+    await page.evaluateOnNewDocument(() => localStorage.setItem('doop:cull', 'off'))
     await load(canvas([source, target, frame('distant', 'second', 12000)]), '?frame=directory')
+    await viewsLive(page)
     const host = (await page.waitForSelector('iframe[title="directory"]'))!
     const directory = (await host.contentFrame())!
     await page.waitForSelector('[data-frame-selection]')

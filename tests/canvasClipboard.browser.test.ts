@@ -3,7 +3,7 @@ import type { Page } from 'puppeteer-core'
 import type { CanvasRole } from '../shared/canvasRole'
 import type { Frame } from '../shared/types'
 import { findBrowserPath } from '../server/screenshot'
-import { fixtureUrl, pagePerTest } from './browser'
+import { fixtureUrl, pagePerTest, viewsLive } from './browser'
 
 declare global {
   interface Window {
@@ -166,6 +166,7 @@ describe.skipIf(!findBrowserPath() || !CLIPBOARD_IS_RELIABLE)('canvas clipboard 
       localStorage.clear()
       window.canvasClipboardHarness.seed([frame])
     }, FRAME)
+    await viewsLive(page)
     await page.waitForSelector('iframe[data-doop-frame]')
     const doc = (await (await page.$('iframe[data-doop-frame]'))!.contentFrame())!
     await doc.waitForSelector('#card')

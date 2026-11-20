@@ -2,7 +2,7 @@ import type { Page } from 'puppeteer-core'
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { Frame } from '../shared/types'
 import { findBrowserPath } from '../server/screenshot'
-import { pagePerTest } from './browser'
+import { pagePerTest, viewsLive } from './browser'
 import { canvasFrame, openCanvasPage } from './canvasPageFixture'
 
 function captureFrameUpdates(page: Page) {
@@ -59,6 +59,7 @@ describe.skipIf(!findBrowserPath())('Design panel drafts', () => {
     const one = canvasFrame({ id: 'one', name: 'One', x: 0, y: 40, width: 200, height: 120 })
     const two = canvasFrame({ id: 'two', name: 'Two', x: 280, y: 40, width: 240, height: 120 })
     await openCanvasPage(page, [one, two])
+    await viewsLive(page)
     const title = (name: string) => `div:has(iframe[title="${name}"]) > [data-frame-title]`
     await page.click(title('One'))
     const width = 'input[aria-label="Width"]'

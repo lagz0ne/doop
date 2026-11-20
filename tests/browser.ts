@@ -356,6 +356,23 @@ export async function frameBarrier(page: Page, iframe = 'iframe'): Promise<void>
 }
 
 /**
+ * Waits until every frame in view has its live document. This build draws a
+ * frame as its picture (a shell) until the camera rests, then mounts its
+ * document, so a test that reads a frame's iframe, title or surface straight
+ * after a load can find nothing yet, or a shell's node the swap then detaches.
+ * Shells out of view stay shells and are not waited for.
+ */
+export async function viewsLive(page: Page): Promise<void> {
+  await page.waitForFunction(() =>
+    [...document.querySelectorAll<HTMLElement>('[data-frame-shell]')].every((shell) => {
+      if (shell.hidden) return true
+      const r = shell.getBoundingClientRect()
+      return r.right <= 0 || r.bottom <= 0 || r.left >= innerWidth || r.top >= innerHeight
+    }),
+  )
+}
+
+/**
  * Arms a wait for the next hit-test answer (`doop:probe-result`) from the
  * frame in `iframe`: a click picks what is under it with a probe once its
  * double-click wait is over. Arm it before the click; the function it returns

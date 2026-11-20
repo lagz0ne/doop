@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { Page } from 'puppeteer-core'
 import { findBrowserPath } from '../server/screenshot'
-import { fixtureUrl, pagePerTest } from './browser'
+import { fixtureUrl, pagePerTest, viewsLive } from './browser'
 import { canvasFrame, prepareCanvasPage, showCanvasPage } from './canvasPageFixture'
 
 /* ⇧2 fits the selection into the part of the stage the panels leave open,
@@ -35,6 +35,7 @@ describe.skipIf(!findBrowserPath())('zoom to selection with the panels open', ()
   /** select the frame with the Inspector and Agents open, press ⇧2 and
    *  return where the frame landed */
   async function fitWithPanelsOpen() {
+    await viewsLive(page)
     /* a title click selects the frame and opens the Inspector */
     await page.click('[data-frame-title]')
     if (await page.$('[aria-label^="Agents"]')) await page.click('[aria-label^="Agents"]')
