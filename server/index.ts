@@ -60,6 +60,7 @@ import { parseGuide } from '../shared/guides.ts'
 import { getImage } from './previews.ts'
 import { LayerNotFoundError, layerRefFromQuery, layerSelector } from './layerExport.ts'
 import * as actions from './actions.ts'
+import { startPrerender } from './prerender.ts'
 import { captureFeature, captureTokenResults } from './featureEvents.ts'
 import { liveActivitiesRouter, logLiveActivityRequests, startLiveActivityDelivery } from './liveActivities.ts'
 import { onCanvasEvent } from './events.ts'
@@ -4396,6 +4397,8 @@ server.listen({ port: PORT, host: HOST }, () => {
       send(conn.ws, { type: 'page:dropped', pageId })
     }
   })
+  /* pictures drawn once a frame's design settles, not at the first look */
+  if (env.PREVIEW_PRERENDER) startPrerender(actions.isFrameStreaming)
   setInterval(
     () => {
       const dropped = store.evictIdle(env.CANVAS_IDLE_MS)

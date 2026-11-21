@@ -7,6 +7,7 @@ import {
 } from '../shared/types.ts'
 import { createHash } from 'node:crypto'
 import { htmlLoaded } from './frameHtml.ts'
+import type { RenderPriority } from './renderBrowser.ts'
 import * as storage from './storage.ts'
 import { store } from './store.ts'
 import { stampRender } from './frameCompose.ts'
@@ -170,7 +171,12 @@ const loadScreenshot = () => (screenshot ??= import('./screenshot.ts'))
 /** The preview render: card-sized, clipped, cheap — matches what /i/?preview
  *  serves, because this IS what /i/?preview serves. A level of the pyramid
  *  is the whole frame at that scale instead. */
-async function render(frame: Frame, stamp: RenderStamp, level?: PreviewScale): Promise<Buffer> {
+async function render(
+  frame: Frame,
+  stamp: RenderStamp,
+  level?: PreviewScale,
+  priority?: RenderPriority,
+): Promise<Buffer> {
   if (active >= MAX_CONCURRENT_RENDERS) await new Promise<void>((r) => waiting.push(r))
   active++
   try {
@@ -183,7 +189,11 @@ async function render(frame: Frame, stamp: RenderStamp, level?: PreviewScale): P
        beside live ones: JPEG at 70 rings around every glyph and hairline,
        and WebP at 90 is clean at half the bytes of JPEG at 90 or PNG. */
     if (level !== undefined)
-      return await renderFrame(source, previewRenderScale(source, level), { type: 'webp', quality: 90 })
+      return await renderFrame(source, previewRenderScale(source, level), {
+        type: 'webp',
+        quality: 90,
+        ...(priority ? { priority } : null),
+      })
     return await renderFrame(source, Math.min(1, 640 / source.width), {
       type: 'jpeg',
       quality: 70,
@@ -201,14 +211,19 @@ async function render(frame: Frame, stamp: RenderStamp, level?: PreviewScale): P
  *  rejects on render failure (the caller decides what a failed render means). A
  *  caller that joins a render already running gets that render's stamp, which may
  *  be older than the frame it passed: check with `shows`. */
-export function create(frame: Frame, level?: PreviewScale, stamp = renderStamp(frame)): Promise<Picture> {
+export function create(
+  frame: Frame,
+  level?: PreviewScale,
+  stamp: Drawn = renderStamp(frame),
+  priority?: RenderPriority,
+): Promise<Picture> {
   const id = slot(frame.id, level)
   const inflight = pending.get(id)
   if (inflight) return inflight
   lastAttempt.set(id, Date.now())
   /* the stamp is filled in as the render reads the frame's HTML (stampDrawn): a change
      landing while it runs leaves the picture stale */
-  const p = render(frame, stamp, level).then(async (buf) => {
+  const p = render(frame, stamp, level, priority).then(async (buf) => {
     /* persist is best-effort: a bucket hiccup must not fail the response
        that only needed the bytes */
     try {
@@ -287,6 +302,12 @@ async function recall(frame: Frame, level?: PreviewScale): Promise<Drawn | undef
 export function stampOf(frame: Frame, level?: PreviewScale): RenderStamp | undefined {
   const stamp = written.get(slot(frame.id, level))
   return stampCurrent(frame, stamp) ? stamp : undefined
+}
+
+/** Whether a picture is stored that shows the frame as it is (server/prerender.ts). */
+export async function isCurrent(frame: Frame, level?: PreviewScale): Promise<boolean> {
+  const stamp = await recall(frame, level)
+  return !!stamp && shows({ stamp }, frame)
 }
 
 /** Frame (or its whole canvas) is gone — drop the derived object too, so the

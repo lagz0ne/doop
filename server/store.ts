@@ -128,6 +128,8 @@ class Store {
   private inUse: (canvasId: string) => boolean | ReadonlySet<string> = () => false
   /** told when a page's frame HTML leaves memory (wired by index.ts: the room) */
   private pageDropped: (canvasId: string, pageId: string) => void = () => {}
+  /** told of frames whose pictures changed (onDrawnChange) */
+  private drawnListeners: Array<(frameId: string) => void> = []
 
   /** Put these fields of the canvas back if the transaction is undone. `deep` for the ones
    *  whose items are changed in place (tokens, guideline docs). */
@@ -1520,7 +1522,20 @@ class Store {
     this.touchCanvas(c, now)
     this.saveFrameLater(frame, true)
     this.saveCanvasLater(c)
+    if (frame.html) this.drawnChanged(frame.id)
     return frame
+  }
+
+  /** Called, after the commit, with a frame whose html or size changed:
+   *  what its pictures show (server/prerender.ts). */
+  onDrawnChange(listener: (frameId: string) => void): void {
+    this.drawnListeners.push(listener)
+  }
+
+  private drawnChanged(frameId: string) {
+    afterCommit(() => {
+      for (const listener of this.drawnListeners) listener(frameId)
+    })
   }
 
   updateFrame(
@@ -1556,9 +1571,11 @@ class Store {
       !canvasPages(this.canvases.get(frame.canvasId)!).some((p) => p.id === patch.pageId)
     )
       return undefined
-    const designChanged =
-      !opts.annotation &&
-      (['html', 'width', 'height'] as const).some((key) => patch[key] !== undefined && patch[key] !== frame[key])
+    /* what a picture of the frame shows (thumbs.designKey) */
+    const drawnChanged = (['html', 'width', 'height'] as const).some(
+      (key) => patch[key] !== undefined && patch[key] !== frame[key],
+    )
+    const designChanged = !opts.annotation && drawnChanged
     const c = this.canvases.get(frame.canvasId)!
     requireBoundary('store.updateFrame')
     const before = inTransaction() ? frameState(frame) : undefined
@@ -1598,6 +1615,7 @@ class Store {
     if (!opts.annotation) this.touchCanvas(c, stamp)
     this.saveFrameLater(frame) // debounced: streaming appends land as one write per burst
     this.saveCanvasLater(c)
+    if (drawnChanged) this.drawnChanged(frame.id)
     return frame
   }
 
@@ -1624,6 +1642,8 @@ class Store {
       if (before.rendered === undefined) delete frame.rendered
       else frame.rendered = before.rendered
     })
+    /* its pictures show the component's new markup only once drawn again */
+    if (html !== before.html) this.drawnChanged(frame.id)
     return frame
   }
 
