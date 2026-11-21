@@ -5,6 +5,8 @@ import {
   type Frame,
   type PreviewScale,
 } from '../shared/types.ts'
+import { createHash } from 'node:crypto'
+import { htmlLoaded } from './frameHtml.ts'
 import * as storage from './storage.ts'
 import { store } from './store.ts'
 import { stampRender } from './frameCompose.ts'
@@ -19,7 +21,8 @@ import { renderStamp, stampCurrent, type RenderStamp } from './styleVersion.ts'
  * possibly-stale thumbnail is served instantly and refreshed in the
  * background. The key is deliberately unversioned; freshness lives in the
  * `written` map (frameId → what the stored thumb was rendered from: the
- * frame's version and what its canvas supplied, styleVersion.ts), and beside
+ * frame's version, its design key and what its canvas supplied,
+ * styleVersion.ts), and beside
  * each thumbnail in `thumb/<frameId>.ver`, read back once per frame after a
  * restart. Without that sidecar a restart forgot every version, and the
  * first visit to a big canvas re-rendered each frame it showed (the editor's
@@ -41,32 +44,69 @@ import { renderStamp, stampCurrent, type RenderStamp } from './styleVersion.ts'
  *  one level of its preview pyramid. */
 const slot = (frameId: string, level?: PreviewScale) => (level === undefined ? frameId : `${frameId}@${level}`)
 
-/** what the stored thumb was rendered from: the frame's version and what its canvas
- *  supplied to it (styleVersion.ts); absent = unknown */
-const written = new Map<string, RenderStamp>()
+/** what the stored thumb was rendered from: its render's stamp and design key; absent = unknown */
+const written = new Map<string, Drawn>()
+
+/** A render's stamp, plus its design key (designKey) when the frame's html was in memory. */
+export interface Drawn extends RenderStamp {
+  design?: string
+}
 
 /** A finished render: the bytes, and what they were drawn from (the copy of the
  *  frame the render read when it started, and what its canvas supplied then). An
  *  edit landing while it ran makes that older than the frame. */
 export interface Picture {
   buf: Buffer
-  stamp: RenderStamp
+  stamp: Drawn
 }
 
-/** Whether a picture shows the frame as it is now. */
+/** Whether a picture shows the frame as it is now: drawn from this version, or
+ *  from another one with the same design and supplied what the canvas supplies now. */
 export function shows(picture: Pick<Picture, 'stamp'>, frame: Frame): boolean {
-  return stampCurrent(frame, picture.stamp)
+  return stampCurrent(frame, picture.stamp) || sameDesign(picture.stamp, frame)
 }
 
-/** Fill in a render's stamp from the copy of the frame it read: its version is that
- *  copy's (an edit queued behind the render must leave the bytes stale), and what the
- *  canvas supplied is read now. */
-export function stampDrawn(stamp: RenderStamp, source: Frame): RenderStamp {
+function sameDesign(stamp: Drawn, frame: Frame): boolean {
+  if (stamp.design === undefined || stamp.design !== designKey(frame)) return false
+  /* the frame's own version aside, is what the canvas supplied still what it supplies? */
+  return stampCurrent({ canvasId: frame.canvasId, updatedAt: stamp.updatedAt, rendered: stamp.rendered }, stamp)
+}
+
+/** Fill in a render's stamp from the copy of the frame it read: its version and design
+ *  are that copy's (an edit queued behind the render must leave the bytes stale), and
+ *  what the canvas supplied is read now. */
+export function stampDrawn(stamp: Drawn, source: Frame): Drawn {
   stamp.updatedAt = source.updatedAt
   if (source.rendered === undefined) delete stamp.rendered
   else stamp.rendered = source.rendered
-  return stampRender(stamp, source)
+  const design = designKey(source)
+  if (design === undefined) delete stamp.design
+  else stamp.design = design
+  stampRender(stamp, source)
+  return stamp
 }
+
+/* A picture shows a frame's html at its size and what the canvas supplies it, and
+   nothing else of the frame (the render reads only these, renderBrowser.loadFrameInto).
+   updatedAt moves with every write, a move, a rename, a lock or a restack included, so
+   a version alone called the picture of a dragged frame old and drew the same pixels
+   again. The design key is the frame's part of what the picture depends on, hashed (the
+   canvas's part is the stamp's dependencies); it is known only while the frame's html
+   is in memory (an open canvas). */
+const designs = new Map<string, { version: number; rendered?: number; key: string }>()
+const DESIGNS_MAX = 5000
+
+function designKey(frame: Frame): string | undefined {
+  if (!htmlLoaded(frame)) return undefined
+  const known = designs.get(frame.id)
+  /* a component's markup changing renders the html again with no new version (frame.rendered) */
+  if (known && known.version === frame.updatedAt && known.rendered === frame.rendered) return known.key
+  const key = createHash('sha1').update(`${frame.width}x${frame.height}\n`).update(frame.html).digest('base64url')
+  if (designs.size >= DESIGNS_MAX) designs.clear()
+  designs.set(frame.id, { version: frame.updatedAt, rendered: frame.rendered, key })
+  return key
+}
+
 /** in-flight render+persist per frame — concurrent callers share it */
 const pending = new Map<string, Promise<Picture>>()
 /** background revalidation throttle: an agent saving every few seconds
@@ -88,11 +128,11 @@ const mimeFor = (level?: PreviewScale) => (level === undefined ? 'image/jpeg' : 
    counters of this process, so they are not kept: a stamp read back is current
    only when its render used none of them (dependencies: []). A bare number is
    the frame version a thumb was stored under before stamps; its age is unknown. */
-const sidecar = ({ updatedAt, rendered, dependencies }: RenderStamp) =>
-  Buffer.from(JSON.stringify({ updatedAt, rendered, dependencies }))
-function readSidecar(text: string | undefined): RenderStamp | undefined {
+const sidecar = ({ updatedAt, rendered, dependencies, design }: Drawn) =>
+  Buffer.from(JSON.stringify({ updatedAt, rendered, dependencies, design }))
+function readSidecar(text: string | undefined): Drawn | undefined {
   try {
-    const read = JSON.parse(text ?? '') as Partial<RenderStamp> | null
+    const read = JSON.parse(text ?? '') as Partial<Drawn> | null
     if (!read || typeof read !== 'object' || typeof read.updatedAt !== 'number') return undefined
     const dependencies = Array.isArray(read.dependencies)
       ? read.dependencies.filter((d) => typeof d === 'string')
@@ -100,6 +140,7 @@ function readSidecar(text: string | undefined): RenderStamp | undefined {
     return {
       updatedAt: read.updatedAt,
       ...(typeof read.rendered === 'number' ? { rendered: read.rendered } : {}),
+      ...(typeof read.design === 'string' ? { design: read.design } : {}),
       /* none: as the render's own; some: unknown versions, so never current */
       ...(dependencies && dependencies.length === 0
         ? { dependencies, versions: '' }
@@ -213,7 +254,16 @@ export async function getStored(
     return null
   }
   const stamp = await recall(frame, level)
-  const fresh = stampCurrent(frame, stamp)
+  const fresh = !!stamp && shows({ stamp }, frame)
+  /* current by its design while the version moved on (a move, a rename): record the
+     version, so the next asks need no hash, and so does a restart */
+  if (stamp && fresh && (stamp.updatedAt !== frame.updatedAt || stamp.rendered !== frame.rendered)) {
+    const now: Drawn = { ...stamp, updatedAt: frame.updatedAt }
+    if (frame.rendered === undefined) delete now.rendered
+    else now.rendered = frame.rendered
+    written.set(id, now)
+    storage.putObject(versionKeyFor(frame.id, level), sidecar(now), 'text/plain').catch(() => {})
+  }
   const throttled = Date.now() - (lastAttempt.get(id) ?? 0) < MIN_REVALIDATE_MS
   if (!fresh && !throttled && !pending.has(id))
     create(frame, level).catch((e) => console.error(`thumb revalidate failed for ${id}:`, e))
@@ -224,7 +274,7 @@ export async function getStored(
 
 /** What the stored thumb was rendered from. After a restart that is on
  *  storage, not in memory: read once. */
-async function recall(frame: Frame, level?: PreviewScale): Promise<RenderStamp | undefined> {
+async function recall(frame: Frame, level?: PreviewScale): Promise<Drawn | undefined> {
   const id = slot(frame.id, level)
   if (!written.has(id)) {
     const stored = readSidecar((await storage.getObject(versionKeyFor(frame.id, level)).catch(() => null))?.toString())

@@ -48,6 +48,16 @@ function deferredRenders() {
    runs all the work started so far: a count read after it is final, not a guess */
 const tick = () => new Promise((r) => setImmediate(r))
 
+/** what was last written to a sidecar, read back as JSON */
+const sidecarOf = (key: string) =>
+  JSON.parse(
+    String((mocks.putObject.mock.calls.filter((c) => c[0] === key).at(-1)?.[1] as Buffer | undefined) ?? 'null'),
+  ) as {
+    updatedAt: number
+    dependencies?: string[]
+    design?: string
+  } | null
+
 beforeEach(() => {
   mocks.renderFrame.mockReset()
   mocks.putObject.mockReset().mockResolvedValue(undefined)
@@ -140,7 +150,7 @@ describe('thumbs', () => {
     mocks.renderFrame.mockResolvedValue(Buffer.from('jpg'))
     await thumbs.create(frame('versioned'))
     expect(mocks.putObject).toHaveBeenCalledWith('thumb/versioned.jpg', Buffer.from('jpg'), 'image/jpeg')
-    expect(mocks.putObject).toHaveBeenCalledWith('thumb/versioned.ver', Buffer.from('{"updatedAt":1,"dependencies":["token:--ink"]}'), 'text/plain')
+    expect(sidecarOf('thumb/versioned.ver')).toMatchObject({ updatedAt: 1, dependencies: ['token:--ink'] })
   })
 
   it('records the version the render read, not the one an edit made while it ran', async () => {
@@ -148,11 +158,11 @@ describe('thumbs', () => {
     const f = frame('edited-mid-render')
     const p = thumbs.create(f, 0.25)
     await tick()
-    f.updatedAt = 2
+    Object.assign(f, { html: '<p>edited</p>', updatedAt: 2 })
     resolvers[0]!(Buffer.from('of 1'))
     expect((await p).stamp.updatedAt).toBe(1)
     await tick()
-    expect(mocks.putObject).toHaveBeenCalledWith('thumb/edited-mid-render.p25ver', Buffer.from('{"updatedAt":1,"dependencies":["token:--ink"]}'), 'text/plain')
+    expect(sidecarOf('thumb/edited-mid-render.p25ver')).toMatchObject({ updatedAt: 1 })
     expect(thumbs.shows(await p, f)).toBe(false)
   })
 
@@ -179,6 +189,32 @@ describe('thumbs', () => {
     await tick()
   })
 
+  it('keeps a picture current when the frame only moved, and not when its design or its supplies changed', async () => {
+    mocks.renderFrame.mockResolvedValue(Buffer.from('drawn'))
+    const f = { ...frame('moved'), canvasId: 'moved', html: '<p>a</p>' }
+    const picture = await thumbs.create(f, 0.25)
+    mocks.renderFrame.mockClear()
+    mocks.getObject.mockImplementation((key: string) => Promise.resolve(key.endsWith('ver') ? null : Buffer.from('b')))
+    /* a move, a rename: the version moves on, the design does not */
+    Object.assign(f, { x: 400, name: 'renamed', updatedAt: 2 })
+    expect(thumbs.shows(picture, f)).toBe(true)
+    expect((await thumbs.getStored(f, 0.25))?.fresh).toBe(true)
+    /* the new version is recorded, so a restart knows it too */
+    expect(sidecarOf('thumb/moved.p25ver')).toMatchObject({ updatedAt: 2, design: picture.stamp.design })
+    await tick()
+    expect(mocks.renderFrame).not.toHaveBeenCalled()
+    /* a resize or an html change is a new design */
+    Object.assign(f, { width: 1000, updatedAt: 3 })
+    expect(thumbs.shows(picture, f)).toBe(false)
+    Object.assign(f, { width: 1280, html: '<p>b</p>', updatedAt: 4 })
+    expect(thumbs.shows(picture, f)).toBe(false)
+    /* the same design supplied another value of a token it names is another picture */
+    Object.assign(f, { html: '<p>a</p>', updatedAt: 5 })
+    expect(thumbs.shows(picture, f)).toBe(true)
+    bumpStyle('moved', tokenDependency('--ink'))
+    expect(thumbs.shows(picture, f)).toBe(false)
+  })
+
   it('re-renders a stored thumbnail whose version is behind the frame', async () => {
     deferredRenders()
     mocks.getObject.mockImplementation((key: string) =>
@@ -197,7 +233,7 @@ describe('thumbs', () => {
     await thumbs.create(frame('level'), 0.5)
     expect(mocks.renderFrame).toHaveBeenCalledWith(expect.anything(), 0.5, { type: 'webp', quality: 90 })
     expect(mocks.putObject).toHaveBeenCalledWith('thumb/level.p50', Buffer.from('webp'), 'image/webp')
-    expect(mocks.putObject).toHaveBeenCalledWith('thumb/level.p50ver', Buffer.from('{"updatedAt":1,"dependencies":["token:--ink"]}'), 'text/plain')
+    expect(sidecarOf('thumb/level.p50ver')).toMatchObject({ updatedAt: 1 })
   })
 
   it('renders a huge frame below the level it was asked at, within the picture limits', async () => {
