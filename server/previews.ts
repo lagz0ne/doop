@@ -2,7 +2,6 @@ import { env } from './env.ts'
 import type { Frame, PreviewScale } from '../shared/types.ts'
 import * as thumbs from './thumbs.ts'
 import { store } from './store.ts'
-import { stampRender } from './frameCompose.ts'
 import { renderStamp, stampCurrent, type RenderStamp } from './styleVersion.ts'
 
 /**
@@ -81,6 +80,20 @@ export async function getImage(frame: Frame, req: ImageRequest): Promise<ImageRe
      instantly even when stale (thumbs revalidates in the background), and
      costs no Chromium boot — so it isn't metered either */
   let fresh = true
+  /* A render reads the frame when it starts, and one already running is
+     shared: an edit landing meanwhile leaves its bytes a version behind.
+     They are still the best picture there is, but neither fresh (the route
+     would pin them for good under the new version) nor kept as this one. */
+  const current = (rendering: Promise<thumbs.Picture>): Promise<Buffer> =>
+    rendering.then((picture) => {
+      const entry = imgCache.get(key)
+      if (!thumbs.shows(picture, frame)) {
+        fresh = false
+        if (entry?.buf === pending) imgCache.delete(key)
+        /* a render this request joined was stamped by whoever started it */
+      } else if (entry?.buf === pending) entry.stamp = picture.stamp
+      return picture.buf
+    })
   if (!pending && preview) {
     const stored = await thumbs.getStored(frame, level)
     /* A request for exactly this version, answered from a thumbnail on record
@@ -96,7 +109,7 @@ export async function getImage(frame: Frame, req: ImageRequest): Promise<ImageRe
       (await consumeRenderBudget(req.ip, req.isAuthenticated))
     if (mustRender) {
       const stamp = renderStamp(frame)
-      pending = thumbs.create(frame, level, stamp)
+      pending = current(thumbs.create(frame, level, stamp))
       remember(key, pending, stamp)
     } else if (stored) {
       pending = Promise.resolve(stored.buf)
@@ -114,10 +127,10 @@ export async function getImage(frame: Frame, req: ImageRequest): Promise<ImageRe
     const stamp = renderStamp(frame)
     pending = preview
       ? /* renders AND persists — the next cold start serves from storage */
-        thumbs.create(frame, level, stamp)
+        current(thumbs.create(frame, level, stamp))
       : loadScreenshot().then(async ({ renderFrame }) => {
           const source = await store.renderSource(frame)
-          stampRender(stamp, source)
+          thumbs.stampDrawn(stamp, source)
           return renderFrame(source, req.scale, {
             type: req.ext === 'jpg' ? 'jpeg' : 'png',
             quality: req.quality,

@@ -140,13 +140,26 @@ describe('thumbs', () => {
     mocks.renderFrame.mockResolvedValue(Buffer.from('jpg'))
     await thumbs.create(frame('versioned'))
     expect(mocks.putObject).toHaveBeenCalledWith('thumb/versioned.jpg', Buffer.from('jpg'), 'image/jpeg')
-    expect(mocks.putObject).toHaveBeenCalledWith('thumb/versioned.ver', Buffer.from('1'), 'text/plain')
+    expect(mocks.putObject).toHaveBeenCalledWith('thumb/versioned.ver', Buffer.from('{"updatedAt":1,"dependencies":["token:--ink"]}'), 'text/plain')
+  })
+
+  it('records the version the render read, not the one an edit made while it ran', async () => {
+    const resolvers = deferredRenders()
+    const f = frame('edited-mid-render')
+    const p = thumbs.create(f, 0.25)
+    await tick()
+    f.updatedAt = 2
+    resolvers[0]!(Buffer.from('of 1'))
+    expect((await p).stamp.updatedAt).toBe(1)
+    await tick()
+    expect(mocks.putObject).toHaveBeenCalledWith('thumb/edited-mid-render.p25ver', Buffer.from('{"updatedAt":1,"dependencies":["token:--ink"]}'), 'text/plain')
+    expect(thumbs.shows(await p, f)).toBe(false)
   })
 
   it('knows a stored thumbnail is current after a restart, and does not render it again', async () => {
     /* nothing in memory for this frame: only storage knows its version */
     mocks.getObject.mockImplementation((key: string) =>
-      Promise.resolve(Buffer.from(key.endsWith('.ver') ? '1' : 'kept')),
+      Promise.resolve(Buffer.from(key.endsWith('.ver') ? '{"updatedAt":1,"dependencies":[]}' : 'kept')),
     )
     const stored = await thumbs.getStored(frame('after-restart'))
     expect(stored).toEqual({ buf: Buffer.from('kept'), fresh: true, known: true })
@@ -154,10 +167,22 @@ describe('thumbs', () => {
     expect(mocks.renderFrame).not.toHaveBeenCalled()
   })
 
+  it('reads a sidecar from before stamps (a bare version) as of unknown age', async () => {
+    /* the refresh it starts completes: a render left pending holds one of the renderer's
+       three places for the rest of the file */
+    mocks.renderFrame.mockResolvedValue(Buffer.from('redrawn'))
+    mocks.getObject.mockImplementation((key: string) =>
+      Promise.resolve(Buffer.from(key.endsWith('.ver') ? '1' : 'legacy')),
+    )
+    const stored = await thumbs.getStored(frame('legacy-sidecar'))
+    expect(stored).toEqual({ buf: Buffer.from('legacy'), fresh: false, known: false })
+    await tick()
+  })
+
   it('re-renders a stored thumbnail whose version is behind the frame', async () => {
     deferredRenders()
     mocks.getObject.mockImplementation((key: string) =>
-      Promise.resolve(Buffer.from(key.endsWith('.ver') ? '0' : 'old')),
+      Promise.resolve(Buffer.from(key.endsWith('.ver') ? '{"updatedAt":0,"dependencies":[]}' : 'old')),
     )
     const stored = await thumbs.getStored(frame('behind'))
     expect(stored).toEqual({ buf: Buffer.from('old'), fresh: false, known: true })
@@ -172,7 +197,7 @@ describe('thumbs', () => {
     await thumbs.create(frame('level'), 0.5)
     expect(mocks.renderFrame).toHaveBeenCalledWith(expect.anything(), 0.5, { type: 'webp', quality: 90 })
     expect(mocks.putObject).toHaveBeenCalledWith('thumb/level.p50', Buffer.from('webp'), 'image/webp')
-    expect(mocks.putObject).toHaveBeenCalledWith('thumb/level.p50ver', Buffer.from('1'), 'text/plain')
+    expect(mocks.putObject).toHaveBeenCalledWith('thumb/level.p50ver', Buffer.from('{"updatedAt":1,"dependencies":["token:--ink"]}'), 'text/plain')
   })
 
   it('renders a huge frame below the level it was asked at, within the picture limits', async () => {

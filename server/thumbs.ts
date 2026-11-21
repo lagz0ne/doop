@@ -44,8 +44,31 @@ const slot = (frameId: string, level?: PreviewScale) => (level === undefined ? f
 /** what the stored thumb was rendered from: the frame's version and what its canvas
  *  supplied to it (styleVersion.ts); absent = unknown */
 const written = new Map<string, RenderStamp>()
+
+/** A finished render: the bytes, and what they were drawn from (the copy of the
+ *  frame the render read when it started, and what its canvas supplied then). An
+ *  edit landing while it ran makes that older than the frame. */
+export interface Picture {
+  buf: Buffer
+  stamp: RenderStamp
+}
+
+/** Whether a picture shows the frame as it is now. */
+export function shows(picture: Pick<Picture, 'stamp'>, frame: Frame): boolean {
+  return stampCurrent(frame, picture.stamp)
+}
+
+/** Fill in a render's stamp from the copy of the frame it read: its version is that
+ *  copy's (an edit queued behind the render must leave the bytes stale), and what the
+ *  canvas supplied is read now. */
+export function stampDrawn(stamp: RenderStamp, source: Frame): RenderStamp {
+  stamp.updatedAt = source.updatedAt
+  if (source.rendered === undefined) delete stamp.rendered
+  else stamp.rendered = source.rendered
+  return stampRender(stamp, source)
+}
 /** in-flight render+persist per frame — concurrent callers share it */
-const pending = new Map<string, Promise<Buffer>>()
+const pending = new Map<string, Promise<Picture>>()
 /** background revalidation throttle: an agent saving every few seconds
  *  must not turn each dashboard poll into a Chromium render */
 const lastAttempt = new Map<string, number>()
@@ -113,14 +136,14 @@ async function render(frame: Frame, stamp: RenderStamp, level?: PreviewScale): P
     const { renderFrame } = await loadScreenshot()
     /* the html is read when the render starts, not when it was queued */
     const source = await store.renderSource(frame)
-    stampRender(stamp, source)
+    stampDrawn(stamp, source)
     /* A level of the pyramid is the whole frame, unclipped, at that scale.
        WebP at 90 because the picture stands in for the live document right
        beside live ones: JPEG at 70 rings around every glyph and hairline,
        and WebP at 90 is clean at half the bytes of JPEG at 90 or PNG. */
     if (level !== undefined)
-      return await renderFrame(source, previewRenderScale(frame, level), { type: 'webp', quality: 90 })
-    return await renderFrame(source, Math.min(1, 640 / frame.width), {
+      return await renderFrame(source, previewRenderScale(source, level), { type: 'webp', quality: 90 })
+    return await renderFrame(source, Math.min(1, 640 / source.width), {
       type: 'jpeg',
       quality: 70,
       maxHeight: PREVIEW_MAX_HEIGHT,
@@ -133,15 +156,17 @@ async function render(frame: Frame, stamp: RenderStamp, level?: PreviewScale): P
   }
 }
 
-/** Render now, persist, and return the bytes. Deduped per frame and level;
- *  rejects on render failure (the caller decides what a failed render means). */
-export function create(frame: Frame, level?: PreviewScale, stamp = renderStamp(frame)): Promise<Buffer> {
+/** Render now, persist, and return the picture. Deduped per frame and level;
+ *  rejects on render failure (the caller decides what a failed render means). A
+ *  caller that joins a render already running gets that render's stamp, which may
+ *  be older than the frame it passed: check with `shows`. */
+export function create(frame: Frame, level?: PreviewScale, stamp = renderStamp(frame)): Promise<Picture> {
   const id = slot(frame.id, level)
   const inflight = pending.get(id)
   if (inflight) return inflight
   lastAttempt.set(id, Date.now())
-  /* the frame's version is read before the render, what it is supplied as the render reads
-     its HTML: a change landing while it runs leaves the thumb stale */
+  /* the stamp is filled in as the render reads the frame's HTML (stampDrawn): a change
+     landing while it runs leaves the picture stale */
   const p = render(frame, stamp, level).then(async (buf) => {
     /* persist is best-effort: a bucket hiccup must not fail the response
        that only needed the bytes */
@@ -157,7 +182,7 @@ export function create(frame: Frame, level?: PreviewScale, stamp = renderStamp(f
     } catch (e) {
       console.error(`thumb persist failed for ${id}:`, e)
     }
-    return buf
+    return { buf, stamp }
   })
   pending.set(id, p)
   p.catch(() => {}).finally(() => pending.delete(id))
