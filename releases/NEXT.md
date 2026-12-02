@@ -18,7 +18,7 @@ chrome v0.17 introduced.
     column stays.
 - Our own migrations are renumbered 0067-0069 (embed sessions, share link passwords, webhook
   canvases). They keep their original stamps, so a database that already has them skips them:
-  migrations are applied by stamp, not by order (patch 0049).
+  migrations are applied by stamp, not by order (patch 0051).
 
 ## Deploying
 
