@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import { IOS_APP_ID, canvasAppBanner } from '../../shared/iosApp'
+import { FULL_UI } from './fullUi'
 import { isDesktopShell } from './shell'
 
 /* Which of Doop's native apps suits the browser this page runs in, and
@@ -79,7 +80,7 @@ export function iosPromptSnoozed(now = Date.now()): boolean {
  * when the SPA opens another canvas or leaves the editor. */
 export function useCanvasAppBanner(canvasId: string) {
   useEffect(() => {
-    if (nativeAppPlatform() !== 'ios') return
+    if (!FULL_UI || nativeAppPlatform() !== 'ios') return
     const existing = document.head.querySelector<HTMLMetaElement>('meta[name="apple-itunes-app"]')
     const meta = existing ?? document.createElement('meta')
     meta.name = 'apple-itunes-app'

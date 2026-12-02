@@ -47,6 +47,8 @@ describe.skipIf(!findBrowserPath())('shared canvas guest authentication', () => 
     server = await startServer({
       NODE_ENV: 'production',
       BETTER_AUTH_SECRET: 'only-used-for-this-isolated-browser-test',
+      /* the App Store banner is opt-in in this build */
+      IOS_APP_BANNER: 'true',
     })
     symlinkSync(browserRig().builtDir, path.join(server.dataDir, 'dist'), 'junction')
     const owner = new Client(server)

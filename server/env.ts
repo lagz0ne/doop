@@ -357,6 +357,9 @@ const schema = {
      settled (server/prerender.ts), so the first look after an edit does not
      wait for Chromium. Off: pictures are drawn when first asked for only */
   PREVIEW_PRERENDER: bool({ default: true }),
+  /* the Smart App Banner on canvas pages, offering Doop's iOS app, which signs in to
+     its own server: of use only on that server, so off unless set */
+  IOS_APP_BANNER: bool({ default: false }),
 
   /* ------------------------------------------------------ analytics */
   POSTHOG_KEY: str({ default: undefined }),

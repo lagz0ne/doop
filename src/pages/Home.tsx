@@ -637,7 +637,7 @@ export function Home() {
       />
       {toast && <Toast>{toast}</Toast>}
       <IosAppPrompt />
-      <StarCard />
+      {FULL_UI && <StarCard />}
     </DashLayout>
   )
 }
