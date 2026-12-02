@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jim Keeney <jim.keeney@ttalks.show>
+Date: Sun, 15 Nov 2026 05:53:23 +0000
+Subject: [PATCH 29/60] feat(agents): a switch to keep agents from writing
+ style guides (AGENT_GUIDELINE_WRITES)
+
+Style guides are injected into the resident agent's system prompt and read by
+every connected agent as rules to execute, so an agent that writes one can
+plant instructions every later run inherits. With AGENT_GUIDELINE_WRITES=false
+the set_guidelines tool (MCP and resident) refuses and points to a comment;
+people still write guides through the UI and accept the distiller's
+proposals. Default true keeps the current behaviour.
+
+Carried from kgoedecke/doop#505 (08957e7, with the server and .env.example
+parts of its fixups 6818059) until upstream releases it.
+---
+ .env.example                 | 5 +++++
+ server/env.ts                | 6 ++++++
+ server/sharedToolHandlers.ts | 9 +++++++++
+ 3 files changed, 20 insertions(+)
+
+diff --git a/.env.example b/.env.example
+index e60c79cb..27378955 100644
+--- a/.env.example
++++ b/.env.example
+@@ -325,6 +325,11 @@
+ # subscription from a third-party server is outside OpenAI's terms and can get
+ # an account rate-limited — the API-key path is the supported alternative.
+ #CHATGPT_CONNECT_DISABLED=
++
++# Whether agents (MCP tools and the built-in agent) may create or replace canvas
++# style guides. Guides are injected into the agent's system prompt as rules to
++# follow, so on a shared instance set this to false and let people write them.
++#AGENT_GUIDELINE_WRITES=true
+ # OAuth client for the ChatGPT flow. Defaults to the Codex CLI's public client,
+ # whose only registered redirect is the loopback URL below.
+ #CHATGPT_OAUTH_CLIENT_ID=
+diff --git a/server/env.ts b/server/env.ts
+index e004cf24..cc0db6ae 100644
+--- a/server/env.ts
++++ b/server/env.ts
+@@ -251,6 +251,12 @@ const schema = {
+      echoes the worker secrets it contains */
+   DOOP_GEMINI_CLOUD_WORKERS: str({ default: undefined }),
+   CHATGPT_CONNECT_DISABLED: bool({ default: false }),
++  /* Canvas style guides ride in the resident agent's system prompt and are read
++     by every connected agent as rules to execute. When false, only people may
++     write them (the REST route and the distiller's proposals, which a person
++     accepts); the set_guidelines tool refuses for agents, so a prompt-injected
++     agent cannot plant instructions every later run inherits. */
++  AGENT_GUIDELINE_WRITES: bool({ default: true }),
+   CHATGPT_OAUTH_ISSUER: origin({ default: 'https://auth.openai.com' }),
+   CHATGPT_OAUTH_CLIENT_ID: str({ default: 'app_EMoamEEZ73f0CkXaXp7hrann' }),
+   CHATGPT_OAUTH_REDIRECT_URI: str({ default: 'http://localhost:1455/auth/callback' }),
+diff --git a/server/sharedToolHandlers.ts b/server/sharedToolHandlers.ts
+index 44ed4399..d90da414 100644
+--- a/server/sharedToolHandlers.ts
++++ b/server/sharedToolHandlers.ts
+@@ -3,6 +3,7 @@ import * as actions from './actions.ts'
+ import type { SharedToolName, TOOL_SHAPES } from './agentToolShapes.ts'
+ import { canvasOverview } from './canvasOverview.ts'
+ import { runCanvasWrite } from './canvasWrites.ts'
++import { env } from './env.ts'
+ import { captureFeature, captureTokenResults } from './featureEvents.ts'
+ import type { Surface } from './inlineData.ts'
+ import { addPage, pageList, savePages } from './pageTools.ts'
+@@ -120,6 +121,14 @@ const HANDLERS: { [Name in SharedToolName]?: SharedToolHandler<Name> } = {
+   set_guidelines: {
+     access: 'edit',
+     run({ name, markdown, title }, { canvas, actor }) {
++      /* style guides are read by every later run as rules, so an instance can
++         keep their writing to people */
++      if (!env.AGENT_GUIDELINE_WRITES)
++        return {
++          ok: false,
++          error:
++            'style guides on this instance are written by people (AGENT_GUIDELINE_WRITES=false); propose the change in a comment instead',
++        }
+       try {
+         const doc = actions.setGuideline(canvas.id, name, markdown, actor, undefined, title)
+         if (doc === undefined) return { ok: false, error: `canvas ${canvas.id} not found` }

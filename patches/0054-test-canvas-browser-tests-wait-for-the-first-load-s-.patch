@@ -1,0 +1,361 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lagz0ne <15101444+lagz0ne@users.noreply.github.com>
+Date: Fri, 20 Nov 2026 08:09:20 +0000
+Subject: [PATCH 54/60] test(canvas): browser tests wait for the first load's
+ documents
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+This build draws a frame as its picture (a FrameShell) until the page's
+camera first rests (0047), and then mounts its document. Upstream's
+browser tests read a frame's iframe, title or surface straight after the
+load, so they found nothing yet, or held a shell's node or an early iframe
+that the swap then detached: sixteen tests in canvasClipboard,
+commentThreadWheel (whose wait for animations met the pulse of a shell
+waiting for its picture, 0059), designPanelDraft, drawingGeometry,
+fitSelection, frameEditZoom, menuTypeahead, pageCanvas, pixelGrid (a pin
+on a frame is drawn by its view) and textEditTyping, and the ⌥ distances
+test, where index 1 of
+[data-frame-surface] was the left frame's view and the pointer measured
+the selection to itself.
+
+viewsLive (tests/browser.ts) waits until no shell is left in view; shells
+out of view stay shells and are not waited for. Each of those tests calls
+it once its canvas is open.
+
+pageCanvas's frame-link test fits a 3500px-tall frame on screen, below
+reading size, where culling shows the frame's picture and drops its
+document (liveFrames.ts), and the links it follows need the document: it
+turns culling off for itself, as frameEdge does.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ tests/browser.ts                         | 17 +++++++++++++++++
+ tests/canvasClipboard.browser.test.ts    |  3 ++-
+ tests/commentThreadWheel.browser.test.ts |  4 +++-
+ tests/designPanelDraft.browser.test.ts   |  3 ++-
+ tests/drawingGeometry.browser.test.ts    |  3 ++-
+ tests/fitSelection.browser.test.ts       |  3 ++-
+ tests/frameEditZoom.browser.test.ts      |  9 ++++++++-
+ tests/measure.browser.test.ts            |  4 +++-
+ tests/menuTypeahead.browser.test.ts      |  3 ++-
+ tests/pageCanvas.browser.test.ts         |  6 +++++-
+ tests/pixelGrid.browser.test.ts          |  4 +++-
+ tests/textEditTyping.browser.test.ts     |  3 ++-
+ 12 files changed, 51 insertions(+), 11 deletions(-)
+
+diff --git a/tests/browser.ts b/tests/browser.ts
+index 240a51ac..76f40eca 100644
+--- a/tests/browser.ts
++++ b/tests/browser.ts
+@@ -355,6 +355,23 @@ export async function frameBarrier(page: Page, iframe = 'iframe'): Promise<void>
+   await nextFrames(page)
+ }
+ 
++/**
++ * Waits until every frame in view has its live document. This build draws a
++ * frame as its picture (a shell) until the camera rests, then mounts its
++ * document, so a test that reads a frame's iframe, title or surface straight
++ * after a load can find nothing yet, or a shell's node the swap then detaches.
++ * Shells out of view stay shells and are not waited for.
++ */
++export async function viewsLive(page: Page): Promise<void> {
++  await page.waitForFunction(() =>
++    [...document.querySelectorAll<HTMLElement>('[data-frame-shell]')].every((shell) => {
++      if (shell.hidden) return true
++      const r = shell.getBoundingClientRect()
++      return r.right <= 0 || r.bottom <= 0 || r.left >= innerWidth || r.top >= innerHeight
++    }),
++  )
++}
++
+ /**
+  * Arms a wait for the next hit-test answer (`doop:probe-result`) from the
+  * frame in `iframe`: a click picks what is under it with a probe once its
+diff --git a/tests/canvasClipboard.browser.test.ts b/tests/canvasClipboard.browser.test.ts
+index 3dff6f54..32225fd0 100644
+--- a/tests/canvasClipboard.browser.test.ts
++++ b/tests/canvasClipboard.browser.test.ts
+@@ -3,7 +3,7 @@ import type { Page } from 'puppeteer-core'
+ import type { CanvasRole } from '../shared/canvasRole'
+ import type { Frame } from '../shared/types'
+ import { findBrowserPath } from '../server/screenshot'
+-import { fixtureUrl, pagePerTest } from './browser'
++import { fixtureUrl, pagePerTest, viewsLive } from './browser'
+ 
+ declare global {
+   interface Window {
+@@ -166,6 +166,7 @@ describe.skipIf(!findBrowserPath() || !CLIPBOARD_IS_RELIABLE)('canvas clipboard
+       localStorage.clear()
+       window.canvasClipboardHarness.seed([frame])
+     }, FRAME)
++    await viewsLive(page)
+     await page.waitForSelector('iframe[data-doop-frame]')
+     const doc = (await (await page.$('iframe[data-doop-frame]'))!.contentFrame())!
+     await doc.waitForSelector('#card')
+diff --git a/tests/commentThreadWheel.browser.test.ts b/tests/commentThreadWheel.browser.test.ts
+index c593e662..b05e385d 100644
+--- a/tests/commentThreadWheel.browser.test.ts
++++ b/tests/commentThreadWheel.browser.test.ts
+@@ -1,7 +1,7 @@
+ import { afterAll, beforeEach, describe, expect, it } from 'vitest'
+ import type { ElementHandle, KeyInput, Page } from 'puppeteer-core'
+ import { findBrowserPath } from '../server/screenshot'
+-import { fixtureUrl, pagePerTest } from './browser'
++import { fixtureUrl, pagePerTest, viewsLive } from './browser'
+ import type { ElementComment, Frame } from '../shared/types'
+ 
+ /* The wheel over an open comment thread scrolls the thread, not the canvas:
+@@ -87,6 +87,8 @@ describe.skipIf(!findBrowserPath())('wheel over a comment thread', { timeout: 30
+     )
+     await page.waitForSelector('[aria-label="Canvas tools"]')
+     await page.evaluate((camera) => window.rulersHarness.viewport(camera), CAMERA)
++    /* a shell waiting for its picture pulses, an animation that never finishes */
++    await viewsLive(page)
+     await (await page.waitForSelector('[title^="Tester:"]'))!.click()
+     await page.waitForSelector('[data-comment-popover]')
+     await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished)))
+diff --git a/tests/designPanelDraft.browser.test.ts b/tests/designPanelDraft.browser.test.ts
+index fc8ab736..76eda030 100644
+--- a/tests/designPanelDraft.browser.test.ts
++++ b/tests/designPanelDraft.browser.test.ts
+@@ -2,7 +2,7 @@ import type { Page } from 'puppeteer-core'
+ import { beforeEach, describe, expect, it } from 'vitest'
+ import type { Frame } from '../shared/types'
+ import { findBrowserPath } from '../server/screenshot'
+-import { pagePerTest } from './browser'
++import { pagePerTest, viewsLive } from './browser'
+ import { canvasFrame, openCanvasPage } from './canvasPageFixture'
+ 
+ function captureFrameUpdates(page: Page) {
+@@ -59,6 +59,7 @@ describe.skipIf(!findBrowserPath())('Design panel drafts', () => {
+     const one = canvasFrame({ id: 'one', name: 'One', x: 0, y: 40, width: 200, height: 120 })
+     const two = canvasFrame({ id: 'two', name: 'Two', x: 280, y: 40, width: 240, height: 120 })
+     await openCanvasPage(page, [one, two])
++    await viewsLive(page)
+     const title = (name: string) => `div:has(iframe[title="${name}"]) > [data-frame-title]`
+     await page.click(title('One'))
+     const width = 'input[aria-label="Width"]'
+diff --git a/tests/drawingGeometry.browser.test.ts b/tests/drawingGeometry.browser.test.ts
+index 4f35aeb6..e44d74ee 100644
+--- a/tests/drawingGeometry.browser.test.ts
++++ b/tests/drawingGeometry.browser.test.ts
+@@ -13,7 +13,7 @@ import {
+   waitForFrames,
+ } from './drawingPage'
+ import type { Frame } from '../shared/types'
+-import { screenshotPath } from './browser'
++import { screenshotPath, viewsLive } from './browser'
+ 
+ describe.skipIf(!findBrowserPath())('drawing on the canvas', { timeout: 30_000 }, () => {
+   drawingPage()
+@@ -575,6 +575,7 @@ describe.skipIf(!findBrowserPath())('drawing on the canvas', { timeout: 30_000 }
+       },
+     ])
+     await page.waitForSelector('iframe[title="Full"]')
++    await viewsLive(page)
+     await page.keyboard.press('c')
+     const title = (await (await page.waitForSelector('[data-frame-title]'))!.boundingBox())!
+     /* hovering the name outlines the whole frame */
+diff --git a/tests/fitSelection.browser.test.ts b/tests/fitSelection.browser.test.ts
+index 660f942d..802a1d7f 100644
+--- a/tests/fitSelection.browser.test.ts
++++ b/tests/fitSelection.browser.test.ts
+@@ -1,7 +1,7 @@
+ import { beforeEach, describe, expect, it } from 'vitest'
+ import type { Page } from 'puppeteer-core'
+ import { findBrowserPath } from '../server/screenshot'
+-import { fixtureUrl, pagePerTest } from './browser'
++import { fixtureUrl, pagePerTest, viewsLive } from './browser'
+ import { canvasFrame, prepareCanvasPage, showCanvasPage } from './canvasPageFixture'
+ 
+ /* ⇧2 fits the selection into the part of the stage the panels leave open,
+@@ -35,6 +35,7 @@ describe.skipIf(!findBrowserPath())('zoom to selection with the panels open', ()
+   /** select the frame with the Inspector and Agents open, press ⇧2 and
+    *  return where the frame landed */
+   async function fitWithPanelsOpen() {
++    await viewsLive(page)
+     /* a title click selects the frame and opens the Inspector */
+     await page.click('[data-frame-title]')
+     if (await page.$('[aria-label^="Agents"]')) await page.click('[aria-label^="Agents"]')
+diff --git a/tests/frameEditZoom.browser.test.ts b/tests/frameEditZoom.browser.test.ts
+index cc127fad..2c7295f9 100644
+--- a/tests/frameEditZoom.browser.test.ts
++++ b/tests/frameEditZoom.browser.test.ts
+@@ -1,7 +1,7 @@
+ import { beforeEach, describe, expect, it } from 'vitest'
+ import type { Page } from 'puppeteer-core'
+ import { findBrowserPath } from '../server/screenshot'
+-import { editingFrame, pagePerTest } from './browser'
++import { editingFrame, pagePerTest, viewsLive } from './browser'
+ import { canvasFrame, openCanvasPage, showCanvasPage } from './canvasPageFixture'
+ 
+ /* While a frame's text is being edited the canvas lifts its shield, so a
+@@ -20,6 +20,7 @@ describe.skipIf(!findBrowserPath())('zooming over a frame being edited', { timeo
+     page.setDefaultTimeout(10_000)
+     await page.setViewport({ width: 1400, height: 900 })
+     await openCanvasPage(page, [TEXT])
++    await viewsLive(page)
+   })
+ 
+   const surface = () =>
+@@ -99,6 +100,7 @@ describe.skipIf(!findBrowserPath())('zooming over a frame being edited', { timeo
+ 
+   it('zooms about the pointer on a rotated frame', async () => {
+     await showCanvasPage(page, [{ ...TEXT, rotation: 30 }])
++    await viewsLive(page)
+     const centre = () =>
+       page.$eval('[data-frame-surface]', (el) => {
+         const r = el.getBoundingClientRect()
+@@ -136,6 +138,7 @@ describe.skipIf(!findBrowserPath())('zooming over a frame being edited', { timeo
+   async function editDesign(body: string, bodyStyle = 'margin:0') {
+     const html = `<body style="${bodyStyle}"><p id="copy" style="font:32px/1.4 Arial;margin:40px">Edit me</p>${body}</body>`
+     await showCanvasPage(page, [{ ...TEXT, html }])
++    await viewsLive(page)
+     return editText()
+   }
+ 
+@@ -147,6 +150,7 @@ describe.skipIf(!findBrowserPath())('zooming over a frame being edited', { timeo
+       '<body style="margin:0"><div onwheel="event.preventDefault()">' +
+       '<p id="copy" style="font:32px/1.4 Arial;margin:40px">Edit me</p></div></body>'
+     await showCanvasPage(page, [{ ...TEXT, html }])
++    await viewsLive(page)
+     const at = await editText()
+     const before = await surface()
+     await plainWheel(at, 100)
+@@ -165,6 +169,7 @@ describe.skipIf(!findBrowserPath())('zooming over a frame being edited', { timeo
+       '<body style="margin:0"><div id="box" dir="rtl" style="width:600px;height:400px;overflow:auto">' +
+       '<p id="copy" style="font:32px/1.4 Arial;margin:40px;width:2000px;text-align:left" dir="ltr">Edit me</p></div></body>'
+     await showCanvasPage(page, [{ ...TEXT, html }])
++    await viewsLive(page)
+     const at = await editText()
+     const frame = await editingFrame(page)
+     const before = await surface()
+@@ -188,6 +193,7 @@ describe.skipIf(!findBrowserPath())('zooming over a frame being edited', { timeo
+       '<body style="margin:0"><div id="box" style="height:300px;overflow:auto;display:flex;flex-direction:column-reverse">' +
+       '<p id="copy" style="font:32px/1.4 Arial;margin:40px;flex:none">Edit me</p><div style="height:400px;flex:none"></div></div></body>'
+     await showCanvasPage(page, [{ ...TEXT, html }])
++    await viewsLive(page)
+     const frame = page.frames().find((f) => f !== page.mainFrame() && !f.detached)!
+     /* the text sits at the box's bottom, where it starts scrolled */
+     const text = await frame.$eval('#copy', (el) => {
+@@ -211,6 +217,7 @@ describe.skipIf(!findBrowserPath())('zooming over a frame being edited', { timeo
+       '<body style="margin:0"><div id="box" style="height:300px;overflow:auto">' +
+       '<p id="copy" style="font:32px/1.4 Arial;margin:40px">Edit me</p><div style="height:400px"></div></div></body>'
+     await showCanvasPage(page, [{ ...TEXT, html }])
++    await viewsLive(page)
+     const at = await editText()
+     const frame = page.frames().find((f) => f !== page.mainFrame())!
+     const before = await surface()
+diff --git a/tests/measure.browser.test.ts b/tests/measure.browser.test.ts
+index 618dfca8..b2ab52a7 100644
+--- a/tests/measure.browser.test.ts
++++ b/tests/measure.browser.test.ts
+@@ -1,7 +1,7 @@
+ import { beforeEach, describe, expect, it } from 'vitest'
+ import type { Page } from 'puppeteer-core'
+ import { findBrowserPath } from '../server/screenshot'
+-import { pagePerTest } from './browser'
++import { pagePerTest, viewsLive } from './browser'
+ import { canvasFrame, openCanvasPage } from './canvasPageFixture'
+ 
+ const BOXES = `<!doctype html><html><head><style>
+@@ -23,6 +23,8 @@ describe.skipIf(!findBrowserPath())('⌥ distances', () => {
+     page.setDefaultTimeout(10_000)
+     await page.setViewport({ width: 1600, height: 1000 })
+     await openCanvasPage(page, [LEFT, RIGHT])
++    /* a shell has a [data-frame-surface] too: wait for the views before counting them */
++    await viewsLive(page)
+   })
+ 
+   /** a design point of a frame, on screen */
+diff --git a/tests/menuTypeahead.browser.test.ts b/tests/menuTypeahead.browser.test.ts
+index 8aa7113c..cd833a36 100644
+--- a/tests/menuTypeahead.browser.test.ts
++++ b/tests/menuTypeahead.browser.test.ts
+@@ -1,7 +1,7 @@
+ import { beforeEach, describe, expect, it } from 'vitest'
+ import type { Page } from 'puppeteer-core'
+ import { findBrowserPath } from '../server/screenshot'
+-import { nextFrames, pagePerTest } from './browser'
++import { nextFrames, pagePerTest, viewsLive } from './browser'
+ import { canvasFrame, openCanvasPage } from './canvasPageFixture'
+ 
+ /* With a context menu open the menu has the keyboard, as in Figma: a letter
+@@ -15,6 +15,7 @@ describe.skipIf(!findBrowserPath())('typing into an open context menu', () => {
+     page.setDefaultTimeout(10_000)
+     await page.setViewport({ width: 1400, height: 900 })
+     await openCanvasPage(page, [canvasFrame({ id: 'board', name: 'Board', x: 0, y: 0, width: 300, height: 200 })])
++    await viewsLive(page)
+   })
+ 
+   const pressedTool = () =>
+diff --git a/tests/pageCanvas.browser.test.ts b/tests/pageCanvas.browser.test.ts
+index 1e1943a7..914c4725 100644
+--- a/tests/pageCanvas.browser.test.ts
++++ b/tests/pageCanvas.browser.test.ts
+@@ -1,7 +1,7 @@
+ import { beforeEach, describe, expect, it } from 'vitest'
+ import type { Page } from 'puppeteer-core'
+ import { findBrowserPath } from '../server/screenshot'
+-import { fixtureUrl, frameBarrier, pagePerTest } from './browser'
++import { fixtureUrl, frameBarrier, pagePerTest, viewsLive } from './browser'
+ import { openCanvasPage, showCanvasPage } from './canvasPageFixture'
+ import type { Canvas, Frame } from '../shared/types'
+ 
+@@ -230,7 +230,11 @@ describe.skipIf(!findBrowserPath())('page camera and snapping', { timeout: 30_00
+         <p><a id="missing" href="/c/c?frame=missing">Missing frame</a></p>`,
+     }
+     const target = { ...frame('target', 'second', 3000), html: '<h1 data-doop-id="h1h1h1">Research</h1>' }
++    /* the directory, 3500px tall, is fitted on screen below reading size, where this build
++       shows a frame's picture and drops its document (liveFrames.ts); the links need the document */
++    await page.evaluateOnNewDocument(() => localStorage.setItem('doop:cull', 'off'))
+     await load(canvas([source, target, frame('distant', 'second', 12000)]), '?frame=directory')
++    await viewsLive(page)
+     const host = (await page.waitForSelector('iframe[title="directory"]'))!
+     const directory = (await host.contentFrame())!
+     await page.waitForSelector('[data-frame-selection]')
+diff --git a/tests/pixelGrid.browser.test.ts b/tests/pixelGrid.browser.test.ts
+index 0eae049f..6d0e368b 100644
+--- a/tests/pixelGrid.browser.test.ts
++++ b/tests/pixelGrid.browser.test.ts
+@@ -1,7 +1,7 @@
+ import { afterAll, beforeEach, describe, expect, it } from 'vitest'
+ import type { Page } from 'puppeteer-core'
+ import { findBrowserPath } from '../server/screenshot'
+-import { fixtureUrl, pagePerTest } from './browser'
++import { fixtureUrl, pagePerTest, viewsLive } from './browser'
+ import type { ElementComment, Frame } from '../shared/types'
+ 
+ /* The fixture's stage starts 40px down the page. At 800% the grid is fully on. */
+@@ -95,6 +95,8 @@ describe.skipIf(!findBrowserPath())('pixel grid', { timeout: 30_000 }, () => {
+     )
+     await page.waitForSelector('[aria-label="Canvas tools"]')
+     await page.evaluate((vp) => window.rulersHarness.viewport(vp), CAMERA)
++    /* a pin on a frame is drawn by its view, not its shell */
++    await viewsLive(page)
+     await page.waitForSelector('[data-pixel-grid="paper"]:not([hidden])')
+     /* the pins pop in; their resting box is the one to hit */
+     await page.evaluate(() =>
+diff --git a/tests/textEditTyping.browser.test.ts b/tests/textEditTyping.browser.test.ts
+index 54796d9b..37e6edd3 100644
+--- a/tests/textEditTyping.browser.test.ts
++++ b/tests/textEditTyping.browser.test.ts
+@@ -1,7 +1,7 @@
+ import { beforeEach, describe, expect, it } from 'vitest'
+ import type { Page } from 'puppeteer-core'
+ import { findBrowserPath } from '../server/screenshot'
+-import { editingFrame, pagePerTest } from './browser'
++import { editingFrame, pagePerTest, viewsLive } from './browser'
+ import { canvasFrame, openCanvasPage } from './canvasPageFixture'
+ 
+ /* A double-click on text opens it for editing with all of it selected, and
+@@ -29,6 +29,7 @@ describe.skipIf(!findBrowserPath())('typing into text opened by a double-click',
+     page.setDefaultTimeout(10_000)
+     await page.setViewport({ width: 1400, height: 900 })
+     await openCanvasPage(page, [FRAME, SHAPE])
++    await viewsLive(page)
+   })
+ 
+   /** the screen point of design point (dx, dy) in the frame named `name` */

@@ -37,6 +37,9 @@ export GIT_COMMITTER_EMAIL=${DOOP_COMMITTER_EMAIL:-doop-build@localhost}
 
 # bun (and a bunx shim) for doop's own git hooks (lint-staged, commitlint) and scripts.
 export PATH="$ROOT/bin/shims:$HOME/.bun/bin:$PATH"
+# doop's tests and server want the node its .node-version names (26 since v0.17). On a machine
+# whose own node is another major, DOOP_NODE_BIN puts a directory holding that node first.
+[ -n "${DOOP_NODE_BIN:-}" ] && export PATH="$DOOP_NODE_BIN:$PATH"
 
 die() { echo "doop: $*" >&2; exit 1; }
 say() { echo "doop: $*" >&2; }
@@ -178,6 +181,23 @@ cmd_export() {
   git -C "$ROOT" status --short -- patches
 }
 
+# build/doop's dependencies as its bun.lock says: installed again whenever the lock has changed
+# since the last install (an upgrade), not only when node_modules is missing.
+deps() {
+  local want; want=$(sha1sum "$B/bun.lock" | cut -d' ' -f1)
+  [ "$(cat "$B/node_modules/.doop-lock" 2>/dev/null)" = "$want" ] && return 0
+  (cd "$B" && bun install --frozen-lockfile) || die "bun install failed in build/doop"
+  echo "$want" > "$B/node_modules/.doop-lock"
+}
+
+# The node on PATH must be the major a tree's .node-version names (doop's tests refuse another).
+node_check() {
+  local dir=${1:-$B} want have
+  [ -f "$dir/.node-version" ] || return 0
+  want=$(cut -d. -f1 < "$dir/.node-version"); have=$(node --version 2>/dev/null | sed 's/^v//; s/\..*//')
+  [ "$have" = "$want" ] || die "$(basename "$dir") wants node $(cat "$dir/.node-version"), PATH has ${have:-none}: set DOOP_NODE_BIN (.env.example)"
+}
+
 # Playwright's headless Chromium, for screenshots (serve) and doop's browser tests.
 chrome_path() { ls -d ~/.cache/ms-playwright/chromium_headless_shell-*/*/chrome-headless-shell 2>/dev/null | tail -1; }
 
@@ -187,7 +207,7 @@ cmd_check() {
   vendor_check
   cmd_apply
   if [ $test = 1 ]; then
-    [ -d "$B/node_modules" ] || (cd "$B" && bun install --frozen-lockfile)
+    deps; node_check
     # Without a Chromium doop's ~30 browser test files skip; --browser runs them too.
     # (Some fail on the pristine pin on this machine as well: compare with build/base.)
     if [ $browser = 1 ]; then
@@ -215,14 +235,16 @@ cmd_serve() {
   [ "${1:-}" = --base ] && { dir=$BASE; port=4478; shift; }
   port=${1:-$port}
   [ -e "$dir/.git" ] || die "no $(basename "$dir") tree; run bin/doop $([ "$dir" = "$B" ] && echo apply || echo base)"
-  [ -d "$B/node_modules" ] || (cd "$B" && bun install --frozen-lockfile)
+  deps; node_check "$dir"
   local chrome; chrome=$(chrome_path)
+  # v0.17 runs server/index.ts on node itself (type stripping); older pins run it under tsx
+  local run=(node server/index.ts); grep -q '"tsx"' "$dir/package.json" && run=(./node_modules/.bin/tsx server/index.ts)
   cd "$dir"
   ./node_modules/.bin/vite build --sourcemap
   say "serving $(basename "$dir") on http://localhost:$port (data in $dir/data)"
   NODE_ENV=production PORT=$port BETTER_AUTH_URL=http://localhost:$port \
     BETTER_AUTH_SECRET=local-profiling-only-not-a-real-secret-000000 \
-    CHROME_PATH=$chrome CHROME_NO_SANDBOX=true exec ./node_modules/.bin/tsx server/index.ts
+    CHROME_PATH=$chrome CHROME_NO_SANDBOX=true exec "${run[@]}"
 }
 
 cmd_release() {

@@ -1,0 +1,285 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lagz0ne <15101444+lagz0ne@users.noreply.github.com>
+Date: Sat, 21 Nov 2026 08:21:02 +0000
+Subject: [PATCH 56/60] fix(previews): a picture is recorded under the version
+ it was drawn from
+
+Render stamps (styleVersion.ts) record a thumbnail under the frame version read
+before its render, but getImage called every render it awaited fresh. A
+request that joined a render already running, started for an older version,
+answered its newer version with the older bytes, marked fresh, and the route
+served them as immutable for a year, until the frame's next edit. And a render
+queued behind others kept the stamp taken when it was asked for, though it
+reads the html only when it starts, so an edit landing in the queue left a
+current picture recorded as old.
+
+Now the render returns its bytes with the stamp of what it drew
+(thumbs.Picture), filled in from the copy of the frame it read
+(thumbs.stampDrawn), and that stamp is what is recorded. getImage calls a
+render fresh only when it shows the frame as it is when the render finishes
+(thumbs.shows); otherwise it still serves the bytes (the best picture there
+is), not fresh, so they get the short lifetime, and drops them from its
+in-process cache. A render it keeps is cached under the render's own stamp.
+
+Pre-rendering pictures while agents edit (a later patch) makes this race
+common, so it goes first.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ server/previews.ts           | 21 +++++++++++++----
+ server/thumbs.ts             | 45 ++++++++++++++++++++++++++++--------
+ tests/previewVersion.test.ts | 21 +++++++++++++++--
+ tests/thumbs.test.ts         | 33 ++++++++++++++++++++++----
+ 4 files changed, 100 insertions(+), 20 deletions(-)
+
+diff --git a/server/previews.ts b/server/previews.ts
+index ad93ef65..71ac7fb4 100644
+--- a/server/previews.ts
++++ b/server/previews.ts
+@@ -2,7 +2,6 @@ import { env } from './env.ts'
+ import type { Frame, PreviewScale } from '../shared/types.ts'
+ import * as thumbs from './thumbs.ts'
+ import { store } from './store.ts'
+-import { stampRender } from './frameCompose.ts'
+ import { renderStamp, stampCurrent, type RenderStamp } from './styleVersion.ts'
+ 
+ /**
+@@ -81,6 +80,20 @@ export async function getImage(frame: Frame, req: ImageRequest): Promise<ImageRe
+      instantly even when stale (thumbs revalidates in the background), and
+      costs no Chromium boot — so it isn't metered either */
+   let fresh = true
++  /* A render reads the frame when it starts, and one already running is
++     shared: an edit landing meanwhile leaves its bytes a version behind.
++     They are still the best picture there is, but neither fresh (the route
++     would pin them for good under the new version) nor kept as this one. */
++  const current = (rendering: Promise<thumbs.Picture>): Promise<Buffer> =>
++    rendering.then((picture) => {
++      const entry = imgCache.get(key)
++      if (!thumbs.shows(picture, frame)) {
++        fresh = false
++        if (entry?.buf === pending) imgCache.delete(key)
++        /* a render this request joined was stamped by whoever started it */
++      } else if (entry?.buf === pending) entry.stamp = picture.stamp
++      return picture.buf
++    })
+   if (!pending && preview) {
+     const stored = await thumbs.getStored(frame, level)
+     /* A request for exactly this version, answered from a thumbnail on record
+@@ -96,7 +109,7 @@ export async function getImage(frame: Frame, req: ImageRequest): Promise<ImageRe
+       (await consumeRenderBudget(req.ip, req.isAuthenticated))
+     if (mustRender) {
+       const stamp = renderStamp(frame)
+-      pending = thumbs.create(frame, level, stamp)
++      pending = current(thumbs.create(frame, level, stamp))
+       remember(key, pending, stamp)
+     } else if (stored) {
+       pending = Promise.resolve(stored.buf)
+@@ -114,10 +127,10 @@ export async function getImage(frame: Frame, req: ImageRequest): Promise<ImageRe
+     const stamp = renderStamp(frame)
+     pending = preview
+       ? /* renders AND persists — the next cold start serves from storage */
+-        thumbs.create(frame, level, stamp)
++        current(thumbs.create(frame, level, stamp))
+       : loadScreenshot().then(async ({ renderFrame }) => {
+           const source = await store.renderSource(frame)
+-          stampRender(stamp, source)
++          thumbs.stampDrawn(stamp, source)
+           return renderFrame(source, req.scale, {
+             type: req.ext === 'jpg' ? 'jpeg' : 'png',
+             quality: req.quality,
+diff --git a/server/thumbs.ts b/server/thumbs.ts
+index 79441039..b33a3a4f 100644
+--- a/server/thumbs.ts
++++ b/server/thumbs.ts
+@@ -44,8 +44,31 @@ const slot = (frameId: string, level?: PreviewScale) => (level === undefined ? f
+ /** what the stored thumb was rendered from: the frame's version and what its canvas
+  *  supplied to it (styleVersion.ts); absent = unknown */
+ const written = new Map<string, RenderStamp>()
++
++/** A finished render: the bytes, and what they were drawn from (the copy of the
++ *  frame the render read when it started, and what its canvas supplied then). An
++ *  edit landing while it ran makes that older than the frame. */
++export interface Picture {
++  buf: Buffer
++  stamp: RenderStamp
++}
++
++/** Whether a picture shows the frame as it is now. */
++export function shows(picture: Pick<Picture, 'stamp'>, frame: Frame): boolean {
++  return stampCurrent(frame, picture.stamp)
++}
++
++/** Fill in a render's stamp from the copy of the frame it read: its version is that
++ *  copy's (an edit queued behind the render must leave the bytes stale), and what the
++ *  canvas supplied is read now. */
++export function stampDrawn(stamp: RenderStamp, source: Frame): RenderStamp {
++  stamp.updatedAt = source.updatedAt
++  if (source.rendered === undefined) delete stamp.rendered
++  else stamp.rendered = source.rendered
++  return stampRender(stamp, source)
++}
+ /** in-flight render+persist per frame — concurrent callers share it */
+-const pending = new Map<string, Promise<Buffer>>()
++const pending = new Map<string, Promise<Picture>>()
+ /** background revalidation throttle: an agent saving every few seconds
+  *  must not turn each dashboard poll into a Chromium render */
+ const lastAttempt = new Map<string, number>()
+@@ -113,14 +136,14 @@ async function render(frame: Frame, stamp: RenderStamp, level?: PreviewScale): P
+     const { renderFrame } = await loadScreenshot()
+     /* the html is read when the render starts, not when it was queued */
+     const source = await store.renderSource(frame)
+-    stampRender(stamp, source)
++    stampDrawn(stamp, source)
+     /* A level of the pyramid is the whole frame, unclipped, at that scale.
+        WebP at 90 because the picture stands in for the live document right
+        beside live ones: JPEG at 70 rings around every glyph and hairline,
+        and WebP at 90 is clean at half the bytes of JPEG at 90 or PNG. */
+     if (level !== undefined)
+-      return await renderFrame(source, previewRenderScale(frame, level), { type: 'webp', quality: 90 })
+-    return await renderFrame(source, Math.min(1, 640 / frame.width), {
++      return await renderFrame(source, previewRenderScale(source, level), { type: 'webp', quality: 90 })
++    return await renderFrame(source, Math.min(1, 640 / source.width), {
+       type: 'jpeg',
+       quality: 70,
+       maxHeight: PREVIEW_MAX_HEIGHT,
+@@ -133,15 +156,17 @@ async function render(frame: Frame, stamp: RenderStamp, level?: PreviewScale): P
+   }
+ }
+ 
+-/** Render now, persist, and return the bytes. Deduped per frame and level;
+- *  rejects on render failure (the caller decides what a failed render means). */
+-export function create(frame: Frame, level?: PreviewScale, stamp = renderStamp(frame)): Promise<Buffer> {
++/** Render now, persist, and return the picture. Deduped per frame and level;
++ *  rejects on render failure (the caller decides what a failed render means). A
++ *  caller that joins a render already running gets that render's stamp, which may
++ *  be older than the frame it passed: check with `shows`. */
++export function create(frame: Frame, level?: PreviewScale, stamp = renderStamp(frame)): Promise<Picture> {
+   const id = slot(frame.id, level)
+   const inflight = pending.get(id)
+   if (inflight) return inflight
+   lastAttempt.set(id, Date.now())
+-  /* the frame's version is read before the render, what it is supplied as the render reads
+-     its HTML: a change landing while it runs leaves the thumb stale */
++  /* the stamp is filled in as the render reads the frame's HTML (stampDrawn): a change
++     landing while it runs leaves the picture stale */
+   const p = render(frame, stamp, level).then(async (buf) => {
+     /* persist is best-effort: a bucket hiccup must not fail the response
+        that only needed the bytes */
+@@ -157,7 +182,7 @@ export function create(frame: Frame, level?: PreviewScale, stamp = renderStamp(f
+     } catch (e) {
+       console.error(`thumb persist failed for ${id}:`, e)
+     }
+-    return buf
++    return { buf, stamp }
+   })
+   pending.set(id, p)
+   p.catch(() => {}).finally(() => pending.delete(id))
+diff --git a/tests/previewVersion.test.ts b/tests/previewVersion.test.ts
+index 3c164649..48fdb96e 100644
+--- a/tests/previewVersion.test.ts
++++ b/tests/previewVersion.test.ts
+@@ -6,7 +6,13 @@ import type { Frame } from '../shared/types.ts'
+    next edit, so a thumbnail on record as older must not be that answer. */
+ 
+ const mocks = vi.hoisted(() => ({ getStored: vi.fn(), create: vi.fn() }))
+-vi.mock('../server/thumbs.ts', () => ({ getStored: mocks.getStored, create: mocks.create }))
++vi.mock('../server/thumbs.ts', () => ({
++  getStored: mocks.getStored,
++  create: mocks.create,
++  shows: (picture: { stamp: { updatedAt: number } }, f: Frame) => picture.stamp.updatedAt === f.updatedAt,
++  stampOf: () => undefined,
++  stampDrawn: vi.fn(),
++}))
+ vi.mock('../server/screenshot.ts', () => ({ renderFrame: vi.fn() }))
+ 
+ import { getImage, type ImageRequest } from '../server/previews.ts'
+@@ -36,7 +42,7 @@ const request = (version?: number): ImageRequest => ({
+ 
+ beforeEach(() => {
+   mocks.getStored.mockReset()
+-  mocks.create.mockReset().mockResolvedValue(Buffer.from('rendered'))
++  mocks.create.mockReset().mockResolvedValue({ buf: Buffer.from('rendered'), stamp: { updatedAt: 7 } })
+ })
+ 
+ it('serves a current thumbnail as it is', async () => {
+@@ -63,3 +69,14 @@ it('serves a thumbnail of unknown age at once (stored before versions were recor
+   expect(await getImage(frame(7), request(7))).toEqual({ status: 'ok', buf: Buffer.from('legacy'), fresh: false })
+   expect(mocks.create).not.toHaveBeenCalled()
+ })
++
++it('does not call a render fresh when an edit landed while it ran', async () => {
++  mocks.getStored.mockResolvedValue({ buf: Buffer.from('old'), fresh: false, known: true })
++  const f = frame(7)
++  /* the render read version 7; the frame is at 8 by the time it is done */
++  mocks.create.mockImplementation(async () => {
++    f.updatedAt = 8
++    return { buf: Buffer.from('of 7'), stamp: { updatedAt: 7 } }
++  })
++  expect(await getImage(f, request(7))).toEqual({ status: 'ok', buf: Buffer.from('of 7'), fresh: false })
++})
+diff --git a/tests/thumbs.test.ts b/tests/thumbs.test.ts
+index f99214cc..15c551e6 100644
+--- a/tests/thumbs.test.ts
++++ b/tests/thumbs.test.ts
+@@ -140,13 +140,26 @@ describe('thumbs', () => {
+     mocks.renderFrame.mockResolvedValue(Buffer.from('jpg'))
+     await thumbs.create(frame('versioned'))
+     expect(mocks.putObject).toHaveBeenCalledWith('thumb/versioned.jpg', Buffer.from('jpg'), 'image/jpeg')
+-    expect(mocks.putObject).toHaveBeenCalledWith('thumb/versioned.ver', Buffer.from('1'), 'text/plain')
++    expect(mocks.putObject).toHaveBeenCalledWith('thumb/versioned.ver', Buffer.from('{"updatedAt":1,"dependencies":["token:--ink"]}'), 'text/plain')
++  })
++
++  it('records the version the render read, not the one an edit made while it ran', async () => {
++    const resolvers = deferredRenders()
++    const f = frame('edited-mid-render')
++    const p = thumbs.create(f, 0.25)
++    await tick()
++    f.updatedAt = 2
++    resolvers[0]!(Buffer.from('of 1'))
++    expect((await p).stamp.updatedAt).toBe(1)
++    await tick()
++    expect(mocks.putObject).toHaveBeenCalledWith('thumb/edited-mid-render.p25ver', Buffer.from('{"updatedAt":1,"dependencies":["token:--ink"]}'), 'text/plain')
++    expect(thumbs.shows(await p, f)).toBe(false)
+   })
+ 
+   it('knows a stored thumbnail is current after a restart, and does not render it again', async () => {
+     /* nothing in memory for this frame: only storage knows its version */
+     mocks.getObject.mockImplementation((key: string) =>
+-      Promise.resolve(Buffer.from(key.endsWith('.ver') ? '1' : 'kept')),
++      Promise.resolve(Buffer.from(key.endsWith('.ver') ? '{"updatedAt":1,"dependencies":[]}' : 'kept')),
+     )
+     const stored = await thumbs.getStored(frame('after-restart'))
+     expect(stored).toEqual({ buf: Buffer.from('kept'), fresh: true, known: true })
+@@ -154,10 +167,22 @@ describe('thumbs', () => {
+     expect(mocks.renderFrame).not.toHaveBeenCalled()
+   })
+ 
++  it('reads a sidecar from before stamps (a bare version) as of unknown age', async () => {
++    /* the refresh it starts completes: a render left pending holds one of the renderer's
++       three places for the rest of the file */
++    mocks.renderFrame.mockResolvedValue(Buffer.from('redrawn'))
++    mocks.getObject.mockImplementation((key: string) =>
++      Promise.resolve(Buffer.from(key.endsWith('.ver') ? '1' : 'legacy')),
++    )
++    const stored = await thumbs.getStored(frame('legacy-sidecar'))
++    expect(stored).toEqual({ buf: Buffer.from('legacy'), fresh: false, known: false })
++    await tick()
++  })
++
+   it('re-renders a stored thumbnail whose version is behind the frame', async () => {
+     deferredRenders()
+     mocks.getObject.mockImplementation((key: string) =>
+-      Promise.resolve(Buffer.from(key.endsWith('.ver') ? '0' : 'old')),
++      Promise.resolve(Buffer.from(key.endsWith('.ver') ? '{"updatedAt":0,"dependencies":[]}' : 'old')),
+     )
+     const stored = await thumbs.getStored(frame('behind'))
+     expect(stored).toEqual({ buf: Buffer.from('old'), fresh: false, known: true })
+@@ -172,7 +197,7 @@ describe('thumbs', () => {
+     await thumbs.create(frame('level'), 0.5)
+     expect(mocks.renderFrame).toHaveBeenCalledWith(expect.anything(), 0.5, { type: 'webp', quality: 90 })
+     expect(mocks.putObject).toHaveBeenCalledWith('thumb/level.p50', Buffer.from('webp'), 'image/webp')
+-    expect(mocks.putObject).toHaveBeenCalledWith('thumb/level.p50ver', Buffer.from('1'), 'text/plain')
++    expect(mocks.putObject).toHaveBeenCalledWith('thumb/level.p50ver', Buffer.from('{"updatedAt":1,"dependencies":["token:--ink"]}'), 'text/plain')
+   })
+ 
+   it('renders a huge frame below the level it was asked at, within the picture limits', async () => {

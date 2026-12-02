@@ -1,0 +1,128 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lagz0ne <15101444+lagz0ne@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 17:59:13 +0000
+Subject: [PATCH 60/60] feat(ui): the product chrome v0.17 added is hidden
+ without FULL_UI
+
+v0.17 asks for a GitHub star and offers Doop's iOS app on canvas pages. Both
+are the product's chrome, as the desktop-app card and the iPhone sheet were
+(0054), so this build puts them away:
+- Home's "Enjoying Doop?" star card (StarCard) shows only with FULL_UI.
+- The iOS Smart App Banner on canvas pages: the browser's copy
+  (useCanvasAppBanner) only with FULL_UI, and the server's, which Safari reads
+  from the first document, before any script, only with IOS_APP_BANNER=true.
+  The app signs in to its own server, so on any other instance the banner
+  leads nowhere; FULL_UI is a browser's setting and the server cannot see it,
+  hence a switch of its own, off unless set.
+
+Only the entry points: noteActiveDay still counts editing days, and the star
+and app pages open as before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .env.example                           |  3 +++
+ server/env.ts                          |  3 +++
+ server/index.ts                        | 13 ++++++++-----
+ src/lib/nativeApp.ts                   |  3 ++-
+ src/pages/Home.tsx                     |  2 +-
+ tests/mobileGuestSheet.browser.test.ts |  2 ++
+ 6 files changed, 19 insertions(+), 7 deletions(-)
+
+diff --git a/.env.example b/.env.example
+index 634f437a..c5bfe5e2 100644
+--- a/.env.example
++++ b/.env.example
+@@ -450,6 +450,9 @@
+ # after an edit does not wait for the render. 0 draws pictures only when first asked for
+ # (e.g. a remote browser billed per session).
+ #PREVIEW_PRERENDER=1
++# The Smart App Banner on canvas pages, offering Doop's iOS app. The app signs in to
++# its own server, so this is off unless set.
++#IOS_APP_BANNER=false
+ # Render in a remote Chrome over the DevTools protocol instead of a local one.
+ # Assets load from BETTER_AUTH_URL, so the remote browser must be able to
+ # reach it (not localhost). A browser with no page open for 30s is closed,
+diff --git a/server/env.ts b/server/env.ts
+index e01b9b9b..fa85e2f7 100644
+--- a/server/env.ts
++++ b/server/env.ts
+@@ -357,6 +357,9 @@ const schema = {
+      settled (server/prerender.ts), so the first look after an edit does not
+      wait for Chromium. Off: pictures are drawn when first asked for only */
+   PREVIEW_PRERENDER: bool({ default: true }),
++  /* the Smart App Banner on canvas pages, offering Doop's iOS app, which signs in to
++     its own server: of use only on that server, so off unless set */
++  IOS_APP_BANNER: bool({ default: false }),
+ 
+   /* ------------------------------------------------------ analytics */
+   POSTHOG_KEY: str({ default: undefined }),
+diff --git a/server/index.ts b/server/index.ts
+index aa8580db..86505402 100644
+--- a/server/index.ts
++++ b/server/index.ts
+@@ -4011,11 +4011,14 @@ if (env.isProduction) {
+   /* Safari reads Smart App Banners from the initial document, before React
+      mounts. The native app checks the canvas link against its signed-in server. */
+   let canvasIndex: string | undefined
+-  app.get('/c/:canvasId', (req, res) => {
+-    canvasIndex ??= readFileSync(path.join(dist, 'index.html'), 'utf8')
+-    const content = canvasAppBanner(req.params.canvasId, new URL(env.BETTER_AUTH_URL).origin)
+-    res.type('html').send(canvasIndex.replace('</head>', `<meta name="apple-itunes-app" content="${content}"></head>`))
+-  })
++  if (env.IOS_APP_BANNER)
++    app.get('/c/:canvasId', (req, res) => {
++      canvasIndex ??= readFileSync(path.join(dist, 'index.html'), 'utf8')
++      const content = canvasAppBanner(req.params.canvasId, new URL(env.BETTER_AUTH_URL).origin)
++      res
++        .type('html')
++        .send(canvasIndex.replace('</head>', `<meta name="apple-itunes-app" content="${content}"></head>`))
++    })
+   /* `root`: Express 5 refuses a file under a dot folder, and only the part below the root is checked */
+   app.get('/{*splat}', (_req, res) => res.sendFile('index.html', { root: dist }))
+ }
+diff --git a/src/lib/nativeApp.ts b/src/lib/nativeApp.ts
+index ec568342..92440dbb 100644
+--- a/src/lib/nativeApp.ts
++++ b/src/lib/nativeApp.ts
+@@ -1,5 +1,6 @@
+ import { useEffect } from 'react'
+ import { IOS_APP_ID, canvasAppBanner } from '../../shared/iosApp'
++import { FULL_UI } from './fullUi'
+ import { isDesktopShell } from './shell'
+ 
+ /* Which of Doop's native apps suits the browser this page runs in, and
+@@ -79,7 +80,7 @@ export function iosPromptSnoozed(now = Date.now()): boolean {
+  * when the SPA opens another canvas or leaves the editor. */
+ export function useCanvasAppBanner(canvasId: string) {
+   useEffect(() => {
+-    if (nativeAppPlatform() !== 'ios') return
++    if (!FULL_UI || nativeAppPlatform() !== 'ios') return
+     const existing = document.head.querySelector<HTMLMetaElement>('meta[name="apple-itunes-app"]')
+     const meta = existing ?? document.createElement('meta')
+     meta.name = 'apple-itunes-app'
+diff --git a/src/pages/Home.tsx b/src/pages/Home.tsx
+index a488b764..63c4d58f 100644
+--- a/src/pages/Home.tsx
++++ b/src/pages/Home.tsx
+@@ -637,7 +637,7 @@ export function Home() {
+       />
+       {toast && <Toast>{toast}</Toast>}
+       <IosAppPrompt />
+-      <StarCard />
++      {FULL_UI && <StarCard />}
+     </DashLayout>
+   )
+ }
+diff --git a/tests/mobileGuestSheet.browser.test.ts b/tests/mobileGuestSheet.browser.test.ts
+index 1a30325d..c03d65d8 100644
+--- a/tests/mobileGuestSheet.browser.test.ts
++++ b/tests/mobileGuestSheet.browser.test.ts
+@@ -47,6 +47,8 @@ describe.skipIf(!findBrowserPath())('shared canvas guest authentication', () =>
+     server = await startServer({
+       NODE_ENV: 'production',
+       BETTER_AUTH_SECRET: 'only-used-for-this-isolated-browser-test',
++      /* the App Store banner is opt-in in this build */
++      IOS_APP_BANNER: 'true',
+     })
+     symlinkSync(browserRig().builtDir, path.join(server.dataDir, 'dist'), 'junction')
+     const owner = new Client(server)
