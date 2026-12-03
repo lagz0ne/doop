@@ -242,7 +242,7 @@ function PagePicker({ phone = false }: { phone?: boolean }) {
           <DropdownMenuTrigger asChild>
             <ToolbarButton
               aria-label={t('canvas.pagePicker', { page: active.name })}
-              className={phone ? undefined : 'flex w-auto max-w-[320px] gap-1.5 px-2 sm:w-auto sm:px-2'}
+              className={phone ? undefined : 'flex w-auto max-w-[320px] gap-1.5 px-2 md:w-auto md:px-2'}
             >
               <PageIcon />
               {!phone && <span className="min-w-0 truncate">{active.name}</span>}
@@ -311,7 +311,7 @@ function DockMenu({
           <DropdownMenuTrigger asChild>
             <ToolbarButton
               aria-label={t('canvas.dockMenu')}
-              className="relative flex w-auto gap-1 px-1 sm:w-auto sm:px-1"
+              className="relative flex w-auto gap-1 px-1 md:w-auto md:px-1"
             >
               <span className="flex items-center">
                 <PresenceFace name={me.name} image={me.image} color={me.color} kind="user" />

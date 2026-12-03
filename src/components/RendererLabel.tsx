@@ -102,7 +102,7 @@ export function RendererLabel() {
             aria-label={t('canvas.rendererAria')}
             data-renderer={renderer}
             data-zoom-pictures={state.zoomPictures ? 'on' : 'off'}
-            className="w-auto min-w-0 gap-1 whitespace-nowrap px-1.5 font-mono text-caption sm:w-auto sm:px-1.5"
+            className="w-auto min-w-0 gap-1 whitespace-nowrap px-1.5 font-mono text-caption md:w-auto md:px-1.5"
           >
             <span className="flex items-center gap-1">
               <span className={cn('text-ink', state.gpuFailed && 'line-through')}>{name}</span>
