@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: lagz0ne <15101444+lagz0ne@users.noreply.github.com>
 Date: Sat, 21 Nov 2026 08:22:57 +0000
-Subject: [PATCH 57/60] perf(previews): moving or renaming a frame keeps its
+Subject: [PATCH 57/61] perf(previews): moving or renaming a frame keeps its
  picture
 
 A frame's picture was current only while frame.updatedAt matched the version

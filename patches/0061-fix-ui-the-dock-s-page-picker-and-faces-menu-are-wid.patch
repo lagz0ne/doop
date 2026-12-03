@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lagz0ne <15101444+lagz0ne@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 01:50:34 +0000
+Subject: [PATCH 61/61] fix(ui): the dock's page picker and faces menu are wide
+ again on a desktop
+
+The page picker and the faces menu in the reviewer dock are toolbar buttons
+widened past the toolbar's square: w-auto and their own padding. v0.17 moved
+that square (size-7, px-0) from sm to md, and an sm:w-auto no longer undoes an
+md:size-7, so from 900px up both were pinned at 28px: the page's name was cut
+to nothing and the faces squeezed. They now override at md, as upstream's own
+zoom level does (md:w-auto md:px-1.5). The renderer label (full editor) had
+the same sm override and moves with them.
+
+tests/reviewDock.browser.test.ts opens the reviewer layout at 1280px and checks
+the picker shows the page's name whole and the faces trigger is wider than a
+face and its chevron; with the sm overrides back, both fail (the name cut, the
+trigger 28px).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/components/CanvasDock.tsx    |  4 +--
+ src/components/RendererLabel.tsx |  2 +-
+ tests/reviewDock.browser.test.ts | 58 ++++++++++++++++++++++++++++++++
+ 3 files changed, 61 insertions(+), 3 deletions(-)
+ create mode 100644 tests/reviewDock.browser.test.ts
+
+diff --git a/src/components/CanvasDock.tsx b/src/components/CanvasDock.tsx
+index 2dc48cad..8f66fa10 100644
+--- a/src/components/CanvasDock.tsx
++++ b/src/components/CanvasDock.tsx
+@@ -242,7 +242,7 @@ function PagePicker({ phone = false }: { phone?: boolean }) {
+           <DropdownMenuTrigger asChild>
+             <ToolbarButton
+               aria-label={t('canvas.pagePicker', { page: active.name })}
+-              className={phone ? undefined : 'flex w-auto max-w-[320px] gap-1.5 px-2 sm:w-auto sm:px-2'}
++              className={phone ? undefined : 'flex w-auto max-w-[320px] gap-1.5 px-2 md:w-auto md:px-2'}
+             >
+               <PageIcon />
+               {!phone && <span className="min-w-0 truncate">{active.name}</span>}
+@@ -311,7 +311,7 @@ function DockMenu({
+           <DropdownMenuTrigger asChild>
+             <ToolbarButton
+               aria-label={t('canvas.dockMenu')}
+-              className="relative flex w-auto gap-1 px-1 sm:w-auto sm:px-1"
++              className="relative flex w-auto gap-1 px-1 md:w-auto md:px-1"
+             >
+               <span className="flex items-center">
+                 <PresenceFace name={me.name} image={me.image} color={me.color} kind="user" />
+diff --git a/src/components/RendererLabel.tsx b/src/components/RendererLabel.tsx
+index 3c98068a..5840c36e 100644
+--- a/src/components/RendererLabel.tsx
++++ b/src/components/RendererLabel.tsx
+@@ -102,7 +102,7 @@ export function RendererLabel() {
+             aria-label={t('canvas.rendererAria')}
+             data-renderer={renderer}
+             data-zoom-pictures={state.zoomPictures ? 'on' : 'off'}
+-            className="w-auto min-w-0 gap-1 whitespace-nowrap px-1.5 font-mono text-caption sm:w-auto sm:px-1.5"
++            className="w-auto min-w-0 gap-1 whitespace-nowrap px-1.5 font-mono text-caption md:w-auto md:px-1.5"
+           >
+             <span className="flex items-center gap-1">
+               <span className={cn('text-ink', state.gpuFailed && 'line-through')}>{name}</span>
+diff --git a/tests/reviewDock.browser.test.ts b/tests/reviewDock.browser.test.ts
+new file mode 100644
+index 00000000..883cbd95
+--- /dev/null
++++ b/tests/reviewDock.browser.test.ts
+@@ -0,0 +1,58 @@
++import { afterAll, beforeAll, describe, expect, it } from 'vitest'
++import type { Page } from 'puppeteer-core'
++import { findBrowserPath } from '../server/screenshot'
++import { openBrowser, type TestBrowser } from './browser'
++import { canvasFrame, openCanvasPage } from './canvasPageFixture'
++
++/* The reviewer layout's dock on a desktop (FULL_UI off, wider than md): the
++   page picker names the page shown and the faces trigger holds the faces and
++   its chevron. Both are toolbar buttons widened past the toolbar's square
++   28px; v0.17 moved that square from sm to md, which an sm override no
++   longer undid, so both were pinned at 28px and the page's name was cut to
++   nothing. */
++
++const dock = '[aria-label="Canvas dock"]'
++const PAGE = 'Review notes'
++
++describe.skipIf(!findBrowserPath())('the reviewer dock on a desktop', () => {
++  let browser: TestBrowser
++  let page: Page
++  beforeAll(async () => {
++    browser = await openBrowser()
++    page = await browser.newPage()
++    await page.setViewport({ width: 1280, height: 800 })
++    await page.evaluateOnNewDocument(() => localStorage.setItem('doop:full-ui', 'off'))
++    await openCanvasPage(page, [canvasFrame({ id: 'f', name: 'Frame', x: 0, y: 0, width: 600, height: 400 })], '', {
++      pages: [{ id: 'p1', name: PAGE }],
++    })
++    await page.waitForSelector(dock)
++  }, 60_000)
++  afterAll(async () => {
++    await page?.close()
++    await browser?.close()
++  })
++
++  /** the trigger's width, and whether each of its texts shows whole */
++  const measure = (label: string) =>
++    page.$eval(`${dock} [aria-label="${label}"]`, (el) => ({
++      width: el.getBoundingClientRect().width,
++      text: [...el.querySelectorAll('span')]
++        .filter((span) => span.children.length === 0 && span.textContent)
++        .map((span) => ({
++          text: span.textContent,
++          whole: span.scrollWidth <= span.clientWidth && span.clientWidth > 0,
++        })),
++    }))
++
++  it('names the page shown, whole, in the page picker', async () => {
++    const picker = await measure(`Page: ${PAGE}`)
++    expect(picker.text).toEqual([{ text: PAGE, whole: true }])
++    expect(picker.width).toBeGreaterThan(80)
++  })
++
++  it('gives the faces trigger room for a face and its chevron', async () => {
++    const menu = await measure('Comments, people, share and settings')
++    /* a 24px face, the gap and the 14px chevron, inside its padding */
++    expect(menu.width).toBeGreaterThan(24 + 14)
++  })
++})

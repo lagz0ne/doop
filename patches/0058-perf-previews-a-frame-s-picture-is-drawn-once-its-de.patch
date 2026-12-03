@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: lagz0ne <15101444+lagz0ne@users.noreply.github.com>
 Date: Sat, 21 Nov 2026 08:25:54 +0000
-Subject: [PATCH 58/60] perf(previews): a frame's picture is drawn once its
+Subject: [PATCH 58/61] perf(previews): a frame's picture is drawn once its
  design settles, not at the first look
 
 The editor shows a frame that is not a live document as its picture, and a

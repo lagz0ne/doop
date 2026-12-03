@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: lagz0ne <15101444+lagz0ne@users.noreply.github.com>
 Date: Sat, 21 Nov 2026 08:21:02 +0000
-Subject: [PATCH 56/60] fix(previews): a picture is recorded under the version
+Subject: [PATCH 56/61] fix(previews): a picture is recorded under the version
  it was drawn from
 
 Render stamps (styleVersion.ts) record a thumbnail under the frame version read
