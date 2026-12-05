@@ -1,0 +1,210 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lagz0ne <15101444+lagz0ne@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 16:42:25 +0000
+Subject: [PATCH 62/62] fix(previews): a picture asked for by version is of
+ that version
+
+A frame's picture on the canvas is /i/<id>.webp?preview&s=<level>&v=<version>,
+and the canvas keeps whatever that URL answers until the frame's next edit.
+Two answers to it were the frame as it was before the edit:
+
+- A request that joined a render already running for an older version (the
+  background drawing of 0058, which starts 4 s after an edit and runs while an
+  agent goes on editing, or a request from before the edit) got that render's
+  picture. Now, while the frame is still at the version the URL names, it waits
+  for one more render, which reads the html as it is when it starts. The
+  in-flight entry is dropped before anyone awaiting it runs, so that render is a
+  new one and not the old one again.
+- After a restart a picture whose render used a token or a component is of
+  unknown age, since their versions are counters of the process that drew it,
+  and a picture of unknown age was served at once to a request by version.
+  Once the frame is another design (another html or size) the picture is old
+  whatever its tokens were, so the request now waits for the render, as it
+  already did for a picture known to be older. A frame that only moved keeps
+  its picture, as 0057 has it.
+
+Tests: previews.test.ts (a request joining an older render; and one whose
+frame moved past the version asked, which still takes what there is),
+thumbs.test.ts (a picture from before a restart, unchanged and edited).
+---
+ server/previews.ts     |  7 +++++-
+ server/thumbs.ts       | 48 +++++++++++++++++++++++++++---------------
+ tests/previews.test.ts | 38 +++++++++++++++++++++++++++++++++
+ tests/thumbs.test.ts   | 17 +++++++++++++++
+ 4 files changed, 92 insertions(+), 18 deletions(-)
+
+diff --git a/server/previews.ts b/server/previews.ts
+index 71ac7fb4..842c1efa 100644
+--- a/server/previews.ts
++++ b/server/previews.ts
+@@ -84,10 +84,15 @@ export async function getImage(frame: Frame, req: ImageRequest): Promise<ImageRe
+      shared: an edit landing meanwhile leaves its bytes a version behind.
+      They are still the best picture there is, but neither fresh (the route
+      would pin them for good under the new version) nor kept as this one. */
+-  const current = (rendering: Promise<thumbs.Picture>): Promise<Buffer> =>
++  const current = (rendering: Promise<thumbs.Picture>, again = true): Promise<Buffer> =>
+     rendering.then((picture) => {
+       const entry = imgCache.get(key)
+       if (!thumbs.shows(picture, frame)) {
++        /* It joined a render of an older version (the background drawing, server/prerender.ts,
++           or a request before the edit). The URL names the frame's version and the canvas keeps
++           its answer until the next edit, so while the frame is still at that version, draw it:
++           the next render reads the html as it is when it starts. */
++        if (again && req.version === frame.updatedAt) return current(thumbs.create(frame, level), false)
+         fresh = false
+         if (entry?.buf === pending) imgCache.delete(key)
+         /* a render this request joined was stamped by whoever started it */
+diff --git a/server/thumbs.ts b/server/thumbs.ts
+index 90537b1b..2f07d3e9 100644
+--- a/server/thumbs.ts
++++ b/server/thumbs.ts
+@@ -223,25 +223,31 @@ export function create(
+   lastAttempt.set(id, Date.now())
+   /* the stamp is filled in as the render reads the frame's HTML (stampDrawn): a change
+      landing while it runs leaves the picture stale */
+-  const p = render(frame, stamp, level, priority).then(async (buf) => {
+-    /* persist is best-effort: a bucket hiccup must not fail the response
++  const p: Promise<Picture> = render(frame, stamp, level, priority)
++    .then(async (buf) => {
++      /* persist is best-effort: a bucket hiccup must not fail the response
+        that only needed the bytes */
+-    try {
+-      if (!dead.has(frame.id)) {
+-        await storage.putObject(keyFor(frame.id, level), buf, mimeFor(level))
+-        written.set(id, stamp)
+-        /* purge may have run during the put — its delete can land before
++      try {
++        if (!dead.has(frame.id)) {
++          await storage.putObject(keyFor(frame.id, level), buf, mimeFor(level))
++          written.set(id, stamp)
++          /* purge may have run during the put — its delete can land before
+            our write finishes, so re-check and clean up our own orphan */
+-        if (dead.has(frame.id)) await storage.deleteObject(keyFor(frame.id, level))
+-        else await storage.putObject(versionKeyFor(frame.id, level), sidecar(stamp), 'text/plain')
++          if (dead.has(frame.id)) await storage.deleteObject(keyFor(frame.id, level))
++          else await storage.putObject(versionKeyFor(frame.id, level), sidecar(stamp), 'text/plain')
++        }
++      } catch (e) {
++        console.error(`thumb persist failed for ${id}:`, e)
+       }
+-    } catch (e) {
+-      console.error(`thumb persist failed for ${id}:`, e)
+-    }
+-    return { buf, stamp }
+-  })
++      return { buf, stamp }
++    })
++    /* before anyone awaiting it runs: a caller that finds the picture older than the
++       frame (an edit landed while it was drawn) starts the next render, not this one again */
++    .finally(() => {
++      if (pending.get(id) === p) pending.delete(id)
++    })
+   pending.set(id, p)
+-  p.catch(() => {}).finally(() => pending.delete(id))
++  p.catch(() => {})
+   return p
+ }
+ 
+@@ -283,8 +289,16 @@ export async function getStored(
+   if (!fresh && !throttled && !pending.has(id))
+     create(frame, level).catch((e) => console.error(`thumb revalidate failed for ${id}:`, e))
+   /* `known`: what it was rendered from is on record and can be judged (a
+-     thumbnail of unknown age is not known to be old) */
+-  return { buf, fresh, known: judged(stamp) }
++     thumbnail of unknown age is not known to be old), or it is of another design */
++  return { buf, fresh, known: judged(stamp) || (!!stamp && otherDesign(stamp, frame)) }
++}
++
++/** A picture of another design than the frame's now is old whatever its canvas supplied
++ *  it, so even after a restart, when what a token or a component was then is not known. */
++function otherDesign(stamp: Drawn, frame: Frame): boolean {
++  if (stamp.updatedAt === frame.updatedAt && stamp.rendered === frame.rendered) return false
++  const design = designKey(frame)
++  return design === undefined || stamp.design !== design
+ }
+ 
+ /** What the stored thumb was rendered from. After a restart that is on
+diff --git a/tests/previews.test.ts b/tests/previews.test.ts
+index 11a09b5c..c4ee8014 100644
+--- a/tests/previews.test.ts
++++ b/tests/previews.test.ts
+@@ -24,6 +24,7 @@ vi.mock('../server/storage.ts', () => ({
+ }))
+ 
+ import { getImage, primeImage } from '../server/previews.ts'
++import * as thumbs from '../server/thumbs.ts'
+ import { bumpStyle, renderStamp, stampDependencies, tokenDependency, type RenderStamp } from '../server/styleVersion.ts'
+ 
+ let seq = 0
+@@ -153,6 +154,43 @@ describe('getImage', () => {
+     expect(r.status === 'ok' && r.buf.toString()).toBe('stored')
+   })
+ 
++  it('a request for the current version that joins a render of an older one waits for a render of its own', async () => {
++    /* the background drawing (server/prerender.ts) started on version 1; the frame was edited while it
++       ran, and the canvas asked for version 2. The older picture is no answer to that URL: the canvas
++       keeps it until the next edit. */
++    const finish: Array<(b: Buffer) => void> = []
++    mocks.renderFrame.mockImplementation(() => new Promise<Buffer>((r) => finish.push(r)))
++    const f = frame({ html: '<p>one</p>' })
++    const background = thumbs.create(f, 0.25, undefined, 'background')
++    await new Promise((r) => setImmediate(r))
++    Object.assign(f, { html: '<p>two</p>', updatedAt: 2 })
++    const asked = getImage(f, req({ ext: 'webp', preview: true, level: 0.25, version: 2, isAuthenticated: authed }))
++    await new Promise((r) => setImmediate(r))
++    finish[0]!(Buffer.from('of one'))
++    await background
++    await new Promise((r) => setImmediate(r))
++    expect(mocks.renderFrame).toHaveBeenCalledTimes(2)
++    finish[1]!(Buffer.from('of two'))
++    expect(await asked).toEqual({ status: 'ok', buf: Buffer.from('of two'), fresh: true })
++  })
++
++  it('does not wait for another render when the frame moved past the version asked for', async () => {
++    const finish: Array<(b: Buffer) => void> = []
++    mocks.renderFrame.mockImplementation(() => new Promise<Buffer>((r) => finish.push(r)))
++    const f = frame({ html: '<p>one</p>' })
++    const background = thumbs.create(f, 0.25, undefined, 'background')
++    await new Promise((r) => setImmediate(r))
++    Object.assign(f, { html: '<p>two</p>', updatedAt: 2 })
++    const asked = getImage(f, req({ ext: 'webp', preview: true, level: 0.25, version: 2, isAuthenticated: authed }))
++    await new Promise((r) => setImmediate(r))
++    /* version 3 lands: the canvas will ask for it, so version 2's answer may be what there is */
++    Object.assign(f, { html: '<p>three</p>', updatedAt: 3 })
++    finish[0]!(Buffer.from('of one'))
++    await background
++    expect(await asked).toEqual({ status: 'ok', buf: Buffer.from('of one'), fresh: false })
++    expect(mocks.renderFrame).toHaveBeenCalledTimes(1)
++  })
++
+   it('primeImage seeds the png cache so the card load after a screenshot is not metered', async () => {
+     const ip = 'chatgpt-card-ip'
+     for (let i = 0; i < 12; i++) await getImage(frame(), req({ ip }))
+diff --git a/tests/thumbs.test.ts b/tests/thumbs.test.ts
+index 1b544536..8795ae60 100644
+--- a/tests/thumbs.test.ts
++++ b/tests/thumbs.test.ts
+@@ -226,6 +226,23 @@ describe('thumbs', () => {
+     expect(mocks.renderFrame).toHaveBeenCalledTimes(1)
+   })
+ 
++  it('knows a picture from before a restart is old once the frame was edited, though it used a token', async () => {
++    /* a token's version is a counter of the process that drew the picture, so after a restart a picture
++       that used one is of unknown age while the frame is as it was; once the frame is another design,
++       the picture is old whatever the token's value */
++    mocks.renderFrame.mockResolvedValue(Buffer.from('redrawn'))
++    mocks.getObject.mockImplementation((key: string) =>
++      Promise.resolve(
++        Buffer.from(key.endsWith('ver') ? '{"updatedAt":1,"dependencies":["token:--ink"],"design":"before"}' : 'kept'),
++      ),
++    )
++    const unchanged = { ...frame('restart-unchanged'), html: '<p>a</p>' }
++    expect(await thumbs.getStored(unchanged, 0.25)).toEqual({ buf: Buffer.from('kept'), fresh: false, known: false })
++    const edited = { ...frame('restart-edited'), html: '<p>b</p>', updatedAt: 2 }
++    expect(await thumbs.getStored(edited, 0.25)).toEqual({ buf: Buffer.from('kept'), fresh: false, known: true })
++    await tick()
++  })
++
+   /* the editor's preview pyramid: one stored picture per level, beside the
+      card thumbnail and independent of it */
+   it('renders a pyramid level as the whole frame at that scale, in webp, under its own key', async () => {

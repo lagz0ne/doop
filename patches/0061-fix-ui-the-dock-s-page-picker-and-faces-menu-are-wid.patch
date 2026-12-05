@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: lagz0ne <15101444+lagz0ne@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 01:50:34 +0000
-Subject: [PATCH 61/61] fix(ui): the dock's page picker and faces menu are wide
+Subject: [PATCH 61/62] fix(ui): the dock's page picker and faces menu are wide
  again on a desktop
 
 The page picker and the faces menu in the reviewer dock are toolbar buttons
