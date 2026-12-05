@@ -223,25 +223,31 @@ export function create(
   lastAttempt.set(id, Date.now())
   /* the stamp is filled in as the render reads the frame's HTML (stampDrawn): a change
      landing while it runs leaves the picture stale */
-  const p = render(frame, stamp, level, priority).then(async (buf) => {
-    /* persist is best-effort: a bucket hiccup must not fail the response
+  const p: Promise<Picture> = render(frame, stamp, level, priority)
+    .then(async (buf) => {
+      /* persist is best-effort: a bucket hiccup must not fail the response
        that only needed the bytes */
-    try {
-      if (!dead.has(frame.id)) {
-        await storage.putObject(keyFor(frame.id, level), buf, mimeFor(level))
-        written.set(id, stamp)
-        /* purge may have run during the put — its delete can land before
+      try {
+        if (!dead.has(frame.id)) {
+          await storage.putObject(keyFor(frame.id, level), buf, mimeFor(level))
+          written.set(id, stamp)
+          /* purge may have run during the put — its delete can land before
            our write finishes, so re-check and clean up our own orphan */
-        if (dead.has(frame.id)) await storage.deleteObject(keyFor(frame.id, level))
-        else await storage.putObject(versionKeyFor(frame.id, level), sidecar(stamp), 'text/plain')
+          if (dead.has(frame.id)) await storage.deleteObject(keyFor(frame.id, level))
+          else await storage.putObject(versionKeyFor(frame.id, level), sidecar(stamp), 'text/plain')
+        }
+      } catch (e) {
+        console.error(`thumb persist failed for ${id}:`, e)
       }
-    } catch (e) {
-      console.error(`thumb persist failed for ${id}:`, e)
-    }
-    return { buf, stamp }
-  })
+      return { buf, stamp }
+    })
+    /* before anyone awaiting it runs: a caller that finds the picture older than the
+       frame (an edit landed while it was drawn) starts the next render, not this one again */
+    .finally(() => {
+      if (pending.get(id) === p) pending.delete(id)
+    })
   pending.set(id, p)
-  p.catch(() => {}).finally(() => pending.delete(id))
+  p.catch(() => {})
   return p
 }
 
@@ -283,8 +289,16 @@ export async function getStored(
   if (!fresh && !throttled && !pending.has(id))
     create(frame, level).catch((e) => console.error(`thumb revalidate failed for ${id}:`, e))
   /* `known`: what it was rendered from is on record and can be judged (a
-     thumbnail of unknown age is not known to be old) */
-  return { buf, fresh, known: judged(stamp) }
+     thumbnail of unknown age is not known to be old), or it is of another design */
+  return { buf, fresh, known: judged(stamp) || (!!stamp && otherDesign(stamp, frame)) }
+}
+
+/** A picture of another design than the frame's now is old whatever its canvas supplied
+ *  it, so even after a restart, when what a token or a component was then is not known. */
+function otherDesign(stamp: Drawn, frame: Frame): boolean {
+  if (stamp.updatedAt === frame.updatedAt && stamp.rendered === frame.rendered) return false
+  const design = designKey(frame)
+  return design === undefined || stamp.design !== design
 }
 
 /** What the stored thumb was rendered from. After a restart that is on

@@ -84,10 +84,15 @@ export async function getImage(frame: Frame, req: ImageRequest): Promise<ImageRe
      shared: an edit landing meanwhile leaves its bytes a version behind.
      They are still the best picture there is, but neither fresh (the route
      would pin them for good under the new version) nor kept as this one. */
-  const current = (rendering: Promise<thumbs.Picture>): Promise<Buffer> =>
+  const current = (rendering: Promise<thumbs.Picture>, again = true): Promise<Buffer> =>
     rendering.then((picture) => {
       const entry = imgCache.get(key)
       if (!thumbs.shows(picture, frame)) {
+        /* It joined a render of an older version (the background drawing, server/prerender.ts,
+           or a request before the edit). The URL names the frame's version and the canvas keeps
+           its answer until the next edit, so while the frame is still at that version, draw it:
+           the next render reads the html as it is when it starts. */
+        if (again && req.version === frame.updatedAt) return current(thumbs.create(frame, level), false)
         fresh = false
         if (entry?.buf === pending) imgCache.delete(key)
         /* a render this request joined was stamped by whoever started it */

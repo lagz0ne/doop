@@ -226,6 +226,23 @@ describe('thumbs', () => {
     expect(mocks.renderFrame).toHaveBeenCalledTimes(1)
   })
 
+  it('knows a picture from before a restart is old once the frame was edited, though it used a token', async () => {
+    /* a token's version is a counter of the process that drew the picture, so after a restart a picture
+       that used one is of unknown age while the frame is as it was; once the frame is another design,
+       the picture is old whatever the token's value */
+    mocks.renderFrame.mockResolvedValue(Buffer.from('redrawn'))
+    mocks.getObject.mockImplementation((key: string) =>
+      Promise.resolve(
+        Buffer.from(key.endsWith('ver') ? '{"updatedAt":1,"dependencies":["token:--ink"],"design":"before"}' : 'kept'),
+      ),
+    )
+    const unchanged = { ...frame('restart-unchanged'), html: '<p>a</p>' }
+    expect(await thumbs.getStored(unchanged, 0.25)).toEqual({ buf: Buffer.from('kept'), fresh: false, known: false })
+    const edited = { ...frame('restart-edited'), html: '<p>b</p>', updatedAt: 2 }
+    expect(await thumbs.getStored(edited, 0.25)).toEqual({ buf: Buffer.from('kept'), fresh: false, known: true })
+    await tick()
+  })
+
   /* the editor's preview pyramid: one stored picture per level, beside the
      card thumbnail and independent of it */
   it('renders a pyramid level as the whole frame at that scale, in webp, under its own key', async () => {

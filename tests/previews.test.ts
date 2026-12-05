@@ -24,6 +24,7 @@ vi.mock('../server/storage.ts', () => ({
 }))
 
 import { getImage, primeImage } from '../server/previews.ts'
+import * as thumbs from '../server/thumbs.ts'
 import { bumpStyle, renderStamp, stampDependencies, tokenDependency, type RenderStamp } from '../server/styleVersion.ts'
 
 let seq = 0
@@ -151,6 +152,43 @@ describe('getImage', () => {
     const r = await getImage(frame(), req({ ip, preview: true }))
     expect(r.status).toBe('ok')
     expect(r.status === 'ok' && r.buf.toString()).toBe('stored')
+  })
+
+  it('a request for the current version that joins a render of an older one waits for a render of its own', async () => {
+    /* the background drawing (server/prerender.ts) started on version 1; the frame was edited while it
+       ran, and the canvas asked for version 2. The older picture is no answer to that URL: the canvas
+       keeps it until the next edit. */
+    const finish: Array<(b: Buffer) => void> = []
+    mocks.renderFrame.mockImplementation(() => new Promise<Buffer>((r) => finish.push(r)))
+    const f = frame({ html: '<p>one</p>' })
+    const background = thumbs.create(f, 0.25, undefined, 'background')
+    await new Promise((r) => setImmediate(r))
+    Object.assign(f, { html: '<p>two</p>', updatedAt: 2 })
+    const asked = getImage(f, req({ ext: 'webp', preview: true, level: 0.25, version: 2, isAuthenticated: authed }))
+    await new Promise((r) => setImmediate(r))
+    finish[0]!(Buffer.from('of one'))
+    await background
+    await new Promise((r) => setImmediate(r))
+    expect(mocks.renderFrame).toHaveBeenCalledTimes(2)
+    finish[1]!(Buffer.from('of two'))
+    expect(await asked).toEqual({ status: 'ok', buf: Buffer.from('of two'), fresh: true })
+  })
+
+  it('does not wait for another render when the frame moved past the version asked for', async () => {
+    const finish: Array<(b: Buffer) => void> = []
+    mocks.renderFrame.mockImplementation(() => new Promise<Buffer>((r) => finish.push(r)))
+    const f = frame({ html: '<p>one</p>' })
+    const background = thumbs.create(f, 0.25, undefined, 'background')
+    await new Promise((r) => setImmediate(r))
+    Object.assign(f, { html: '<p>two</p>', updatedAt: 2 })
+    const asked = getImage(f, req({ ext: 'webp', preview: true, level: 0.25, version: 2, isAuthenticated: authed }))
+    await new Promise((r) => setImmediate(r))
+    /* version 3 lands: the canvas will ask for it, so version 2's answer may be what there is */
+    Object.assign(f, { html: '<p>three</p>', updatedAt: 3 })
+    finish[0]!(Buffer.from('of one'))
+    await background
+    expect(await asked).toEqual({ status: 'ok', buf: Buffer.from('of one'), fresh: false })
+    expect(mocks.renderFrame).toHaveBeenCalledTimes(1)
   })
 
   it('primeImage seeds the png cache so the card load after a screenshot is not metered', async () => {
