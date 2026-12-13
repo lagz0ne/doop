@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lagz0ne <15101444+lagz0ne@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 11:01:21 +0000
+Subject: [PATCH 64/64] build(docker): tini is PID 1, so Chromium's orphans are
+ reaped
+
+In the image, node ran as PID 1. The kernel gives every orphaned process in
+the container to PID 1, and the server's Chromium leaves orphans at each
+launch (its crashpad handlers and helpers). Node waits only for the children
+it started, so each orphan stayed a zombie for the life of the container. A
+container up 38 h showed about 100 browser launches and four zombies for
+each. A zombie holds a PID, so with a PID limit the container can run out.
+
+tini (Debian's package, /usr/bin/tini) is now the ENTRYPOINT and runs the
+same CMD. It reaps every orphan, sends SIGTERM and SIGINT on to node (the
+server's own shutdown, which flushes its writes, is unchanged), and exits
+with node's status. Docker's --init and compose's init: true use tini for the
+same reason. They are a setting of the deployment; this works everywhere the
+image runs.
+
+A deployment that overrides the entrypoint loses this. One that overrides
+only the command keeps it.
+---
+ Dockerfile | 13 ++++++++++---
+ 1 file changed, 10 insertions(+), 3 deletions(-)
+
+diff --git a/Dockerfile b/Dockerfile
+index 0441cdd6..df1352e1 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -40,9 +40,10 @@ WORKDIR /app
+ # frame's own font lacks a glyph: Liberation for the metric-compatible basics,
+ # DejaVu for symbols (arrows, geometric shapes, dingbats; without it ✕ □ ⟶ draw
+ # as empty boxes and ↗ as an emoji), Noto Color Emoji for emoji.
++# tini runs as PID 1 (ENTRYPOINT below).
+ RUN apt-get update \
+   && apt-get install -y --no-install-recommends chromium \
+-    fonts-liberation fonts-dejavu-core fonts-noto-color-emoji \
++    fonts-liberation fonts-dejavu-core fonts-noto-color-emoji tini \
+   && rm -rf /var/lib/apt/lists/*
+ 
+ ENV NODE_ENV=production \
+@@ -58,6 +59,12 @@ COPY shared ./shared
+ 
+ EXPOSE 4400
+ HEALTHCHECK --interval=30s --timeout=5s CMD node -e "fetch('http://localhost:'+process.env.PORT+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+-# Node runs the TypeScript source itself (type stripping); no loader, no wrapper process,
+-# so `docker stop` signals the server directly and it flushes its writes before exiting
++# PID 1 is tini, not node. The kernel gives every orphaned process in the container to
++# PID 1, and Chromium leaves orphans at each launch (its crashpad handlers and helpers).
++# Node never waits for children it did not start, so as PID 1 it kept each one as a
++# zombie: about four per browser launch, for the life of the container, until the PID
++# limit. tini reaps them, and it sends `docker stop`'s SIGTERM on to node, which
++# flushes its writes and exits; tini then exits with node's status.
++ENTRYPOINT ["/usr/bin/tini", "--"]
++# Node runs the TypeScript source itself (type stripping); no loader
+ CMD ["node", "server/index.ts"]
