@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lagz0ne <15101444+lagz0ne@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 09:57:46 +0000
+Subject: [PATCH 63/63] perf(screenshot): no component downloads in the
+ server's Chromium
+
+The server's Chromium wrote about 100 MB to disk at every launch, and a
+local browser is launched again after each idle close (RENDER_IDLE_CLOSE_MS,
+2 min). puppeteer gives every launch a fresh profile in the temp dir, and
+puppeteer's default flags leave Chromium's component updater on. So in the
+first minutes of each launch the updater downloaded its components into that
+profile again: a text-to-speech engine (25 MB), certificate revocation lists
+(9.6 MB), a suggest model (7.9 MB), safety lists, zxcvbn data, hyphenation
+data and PKI metadata. Each one is written twice, once as the downloaded crx
+and once unpacked, and the profile is deleted when the browser closes. In a
+container the temp dir is on the overlay, so each burst of renders costs a
+step of about 100 MB of disk writes.
+
+--disable-component-update stops it. Playwright passes the same flag.
+
+Measured with Debian trixie's chromium in a container, launched by the
+server's own launchBrowser, 12 renders, 150 s idle, close, then 40 s for
+writeback, bytes from the cgroup's io.stat (per launch):
+  before  101.7 MB (2.7 MB while rendering, 98.9 MB while idle)
+  after     2.8 MB (2.7 MB while rendering, 0 while idle)
+
+Not kept: hyphenation dictionaries. They also arrived through the updater,
+minutes after a launch, so most renders never had them. A frame styled with
+hyphens: auto now never hyphenates in a server render. The certificate
+revocation list stays the one that is built in.
+---
+ server/screenshot.ts | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/server/screenshot.ts b/server/screenshot.ts
+index 5b13ebaa..7337efda 100644
+--- a/server/screenshot.ts
++++ b/server/screenshot.ts
+@@ -83,6 +83,14 @@ export function launchBrowser(timeout?: number, protocolTimeout?: number): Promi
+       '--disable-webrtc-multiple-routes',
+       '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+       '--hide-scrollbars',
++      /* puppeteer gives every launch a fresh profile in the temp dir, and
++         Chromium's component updater filled each one again in the first
++         minutes: a text-to-speech engine, certificate revocation lists, a
++         suggest model and more, each written twice (the download and its
++         unpacked copy), about 100 MB per launch, deleted at close. On a
++         container's overlay that is disk traffic for every idle-closed
++         browser. A render needs none of it (Playwright passes the same flag) */
++      '--disable-component-update',
+       /* containers: no user namespaces for the sandbox, tiny /dev/shm */
+       ...(env.CHROME_NO_SANDBOX ? ['--no-sandbox', '--disable-dev-shm-usage'] : []),
+     ],
