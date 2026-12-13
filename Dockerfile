@@ -40,9 +40,10 @@ WORKDIR /app
 # frame's own font lacks a glyph: Liberation for the metric-compatible basics,
 # DejaVu for symbols (arrows, geometric shapes, dingbats; without it ✕ □ ⟶ draw
 # as empty boxes and ↗ as an emoji), Noto Color Emoji for emoji.
+# tini runs as PID 1 (ENTRYPOINT below).
 RUN apt-get update \
   && apt-get install -y --no-install-recommends chromium \
-    fonts-liberation fonts-dejavu-core fonts-noto-color-emoji \
+    fonts-liberation fonts-dejavu-core fonts-noto-color-emoji tini \
   && rm -rf /var/lib/apt/lists/*
 
 ENV NODE_ENV=production \
@@ -58,6 +59,12 @@ COPY shared ./shared
 
 EXPOSE 4400
 HEALTHCHECK --interval=30s --timeout=5s CMD node -e "fetch('http://localhost:'+process.env.PORT+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
-# Node runs the TypeScript source itself (type stripping); no loader, no wrapper process,
-# so `docker stop` signals the server directly and it flushes its writes before exiting
+# PID 1 is tini, not node. The kernel gives every orphaned process in the container to
+# PID 1, and Chromium leaves orphans at each launch (its crashpad handlers and helpers).
+# Node never waits for children it did not start, so as PID 1 it kept each one as a
+# zombie: about four per browser launch, for the life of the container, until the PID
+# limit. tini reaps them, and it sends `docker stop`'s SIGTERM on to node, which
+# flushes its writes and exits; tini then exits with node's status.
+ENTRYPOINT ["/usr/bin/tini", "--"]
+# Node runs the TypeScript source itself (type stripping); no loader
 CMD ["node", "server/index.ts"]
