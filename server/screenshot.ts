@@ -83,6 +83,14 @@ export function launchBrowser(timeout?: number, protocolTimeout?: number): Promi
       '--disable-webrtc-multiple-routes',
       '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
       '--hide-scrollbars',
+      /* puppeteer gives every launch a fresh profile in the temp dir, and
+         Chromium's component updater filled each one again in the first
+         minutes: a text-to-speech engine, certificate revocation lists, a
+         suggest model and more, each written twice (the download and its
+         unpacked copy), about 100 MB per launch, deleted at close. On a
+         container's overlay that is disk traffic for every idle-closed
+         browser. A render needs none of it (Playwright passes the same flag) */
+      '--disable-component-update',
       /* containers: no user namespaces for the sandbox, tiny /dev/shm */
       ...(env.CHROME_NO_SANDBOX ? ['--no-sandbox', '--disable-dev-shm-usage'] : []),
     ],
